@@ -357,13 +357,15 @@ export function canPlaceDecor(world, x, y, margin) {
 }
 
 // 반지름 r인 몸이 (x, y)에 설 수 있는가
-export function isBlocked(world, x, y, r, { allowWater = false } = {}) {
+// fly = 박쥐처럼 나는 중: 물과 나무 위로는 지나가고, 집과 지도 끝만 막힌다
+export function isBlocked(world, x, y, r, { allowWater = false, fly = false } = {}) {
   if (x < r || y < r || x > MAP.w - r || y > MAP.h - r) return true;
-  if (!allowWater && isWater(world, x, y, -r * 0.3)) return true;
+  if (!allowWater && !fly && isWater(world, x, y, -r * 0.3)) return true;
   for (const ch of chunksInRect(world, x - 80, y - 60, x + 80, y + 60)) {
     for (const h of ch.houses) {
       if (x > h.x - h.w / 2 - r && x < h.x + h.w / 2 + r && y > h.y - h.h / 2 - r && y < h.y + h.h / 2 + r * 0.3) return true;
     }
+    if (fly) continue;
     for (const t of ch.trees) {
       const dx = x - t.x, dy = y - t.y, R = 12 * t.size + r;
       if (dx * dx + dy * dy < R * R) return true;

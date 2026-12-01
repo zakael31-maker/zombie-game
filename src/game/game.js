@@ -119,6 +119,7 @@ export function createGame() {
   zombie.hp = Math.min(zombie.hp, maxHp(zombie));
   for (const k of Object.keys(zombie.eaten).concat(saved?.friends || [])) if (TYPES[k]) state.dex[k] = 1; // 예전에 먹었거나 친구인 애는 이미 만난 걸로
   // 혹시 저장된 자리가 막힌 곳이면 시작 지점으로
+  toLand(state); // 박쥐로 날다가 저장됐으면 가까운 땅으로
   if (isBlocked(world, zombie.x, zombie.y, 11)) { zombie.x = world.spawn.x; zombie.y = world.spawn.y; }
   markExplored(state);
   streamCreatures(state, true);
@@ -148,11 +149,12 @@ export function updateGame(state, dt, input) {
   if (z.fainted > 0) {
     z.fainted -= dt;
     input = { x: 0, y: 0, actions: [] };
-    if (z.fainted <= 0) { z.hp = maxHp(z); state.events.push({ type: 'wake', x: z.x, y: z.y }); }
+    if (z.fainted <= 0) { z.hp = maxHp(z); toLand(state); state.events.push({ type: 'wake', x: z.x, y: z.y }); }
   }
   z.hurt = Math.max(0, z.hurt - dt);
   z.hitCd = Math.max(0, z.hitCd - dt);
   z.lastHit += dt;
+  const wasBat = isBat(z);
   for (const a of input.actions || []) {
     if (a === 'door') {
       if (state.inside) leaveHouse(state);
@@ -166,6 +168,11 @@ export function updateGame(state, dt, input) {
     else if (a === 'crawl' || a === 'run') z.moveMode = z.moveMode === a ? 'walk' : a;
     else if (a === 'fetch') sendFetch(state);
     else if (a?.type === 'release') release(state, a.id);
+  }
+  // 박쥐로 물·나무 위를 날다가 내려앉으려 하면: 땅이 아니면 계속 날기
+  if (wasBat && !isBat(z) && !state.inside && !z.riding && isBlocked(state.world, z.x, z.y, 11)) {
+    z.moveMode = 'crawl'; z.restPose = null;
+    state.events.push({ type: 'cantLand', x: z.x, y: z.y });
   }
 
   // 이동 (움직이기 시작하면 쉬던 자세에서 일어난다)
@@ -186,10 +193,10 @@ export function updateGame(state, dt, input) {
   if (z.onIce) { const a = Math.min(1, dt * 1.4); z.vx = (z.vx || 0) + (wx - (z.vx || 0)) * a; z.vy = (z.vy || 0) + (wy - (z.vy || 0)) * a; }
   else { z.vx = wx; z.vy = wy; }
   if (Math.abs(z.vx) + Math.abs(z.vy) > 0.5) {
-    const nx = z.x + z.vx * dt, ny = z.y + z.vy * dt;
-    if (!isBlocked(state.world, nx, ny, 11)) { z.x = nx; z.y = ny; }
-    else if (!isBlocked(state.world, nx, z.y, 11)) { z.x = nx; z.vy = 0; }
-    else if (!isBlocked(state.world, z.x, ny, 11)) { z.y = ny; z.vx = 0; }
+    const nx = z.x + z.vx * dt, ny = z.y + z.vy * dt, opt = { fly: isBat(z) };
+    if (!isBlocked(state.world, nx, ny, 11, opt)) { z.x = nx; z.y = ny; }
+    else if (!isBlocked(state.world, nx, z.y, 11, opt)) { z.x = nx; z.vy = 0; }
+    else if (!isBlocked(state.world, z.x, ny, 11, opt)) { z.y = ny; z.vx = 0; }
     else { z.vx = 0; z.vy = 0; }
   }
   // 문 쪽으로 걸어 올라가면 들어가기
@@ -286,11 +293,11 @@ function hurtZombie(state, e) {
   z.hurt = 0.4; z.lastHit = 0;
   const d = Math.hypot(z.x - e.x, z.y - e.y) || 1;
   const nx = z.x + (z.x - e.x) / d * 14, ny = z.y + (z.y - e.y) / d * 14;
-  if (!isBlocked(state.world, nx, ny, 11)) { z.x = nx; z.y = ny; }
+  if (!isBlocked(state.world, nx, ny, 11, { fly: isBat(z) })) { z.x = nx; z.y = ny; }
   state.events.push({ type: 'hurt', x: z.x, y: z.y, dmg: e.dmg, creature: e.creature, prick: e.prick });
   if (z.hp <= 0) {
     if (ridden(state)) toggleRide(state);
-    z.fainted = FAINT_TIME; z.restPose = null;
+    z.fainted = FAINT_TIME; z.restPose = null; toLand(state);
     for (const c of state.creatures) if (c.angry) { c.angry = false; c.calm = 15; c.mode = 'idle'; c.t = 1; }
     state.events.push({ type: 'faint', x: z.x, y: z.y });
   }
@@ -308,6 +315,17 @@ function hitFoe(state, c) {
   knockFoe(state, c, z.x, z.y, shell ? 6 : 16);
   state.events.push({ type: 'hit', x: c.x, y: c.y, creature: c.type, by: 'zombie', shell });
   if (prick && c.hp > 0) hurtZombie(state, { dmg: 1, x: c.x, y: c.y, creature: c.type, prick: true });
+}
+// 물이나 나무 위에 있으면 가장 가까운 땅으로 (박쥐로 날다가 기절했을 때)
+function toLand(state) {
+  const z = state.zombie;
+  if (state.inside || !isBlocked(state.world, z.x, z.y, 11)) return;
+  for (let r = 16; r < 1600; r += 16) {
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2, x = z.x + Math.cos(a) * r, y = z.y + Math.sin(a) * r;
+      if (!isBlocked(state.world, x, y, 11)) { z.x = x; z.y = y; return; }
+    }
+  }
 }
 // 지금 움직이는 빠르기 (말을 타면 훨씬 빠르다)
 function moveSpeed(state) {

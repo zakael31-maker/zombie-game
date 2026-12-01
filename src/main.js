@@ -252,6 +252,7 @@ function frame(now) {
     if (e.type === 'wake') showToast('기운을 차렸어요! 체력 가득 ❤️', 2);
     if (e.type === 'hurt' || e.type === 'wake') hudTimer = 0;
     if (e.type === 'mount') showToast('말에 올라탔어요! 🏃 뛰기로 다그닥 달려요', 2.4);
+    if (e.type === 'cantLand') showToast('여기는 내려앉을 수 없어요 · 땅 위로 날아가요 🦇', 1.8);
     if (e.type === 'dismount') showToast('말에서 내렸어요', 1.4);
     if (e.type === 'enter' || e.type === 'leave') { fadeEl.classList.add('on'); setTimeout(() => fadeEl.classList.remove('on'), 40); }
     if (e.type === 'enter') showToast(state.inside?.room.people.length ? '실례합니다~ 🏠 아래 문으로 나가요' : '빈집이에요 · 침대에서 눕기 하면 푹 쉬어요', 2.4);
