@@ -1,5 +1,6 @@
 import { createGame, updateGame, maxHp, CHARACTERS, RACES, raceOf, chooseCharacter, needsCharacter, nightAmount, totalEaten, maxFriends, friendsOf, DAY_LENGTH } from './game/game.js';
-import { TYPES } from './game/creatures.js';
+import { TYPES, createCreature } from './game/creatures.js';
+import { DEX_GROUPS, DEX_TOTAL, dexCount } from './game/dex.js';
 import { createRenderer } from './render/canvas2d.js';
 import { createInput } from './input/input.js';
 import { createSound } from './audio/sound.js';
@@ -131,6 +132,52 @@ charBtnEl.textContent = RACES[raceOf(state.zombie)].emoji;
 charBtnEl.addEventListener('pointerdown', (e) => { e.preventDefault(); sound.click(); openChars(); });
 if (needsCharacter(state)) openChars();
 
+// ---- 도감 ----
+const dexEl = document.getElementById('dex'), dexBtn = document.getElementById('dexBtn');
+const DEX_UNITS = { butterfly: 40, horse: 62, camel: 62, seal: 44, villager: 54, farmer: 54, sloth: 46, penguin: 40, goose: 40, snowman: 42, bloom: 40, prickle: 40, spirit: 38, starry: 38, monkey: 40, fox: 36, cat: 36, hen: 34 };
+let dexGroup = DEX_GROUPS[0].id;
+const dexTabs = dexEl.querySelector('.tabs');
+for (const g of DEX_GROUPS) {
+  const b = document.createElement('button');
+  b.dataset.g = g.id;
+  b.addEventListener('pointerdown', (e) => { e.preventDefault(); sound.click(); dexGroup = g.id; drawDex(); b.scrollIntoView({ inline: 'nearest', block: 'nearest', behavior: 'smooth' }); });
+  dexTabs.appendChild(b);
+}
+function gainText(def) {
+  const g = def.gain || {};
+  return [g.speed ? `🦶+${g.speed + 1}` : '🦶+1', g.power ? `💪+${g.power}` : ''].filter(Boolean).join(' ');
+}
+function drawDex() {
+  const z = state.zombie, dex = state.dex;
+  dexEl.querySelector('h2 small').textContent = `${dexCount(state)} / ${DEX_TOTAL}`;
+  for (const b of dexTabs.children) {
+    const g = DEX_GROUPS.find((x) => x.id === b.dataset.g), ks = Object.keys(g.types);
+    b.innerHTML = `${g.emoji} ${g.name}<small>${ks.filter((k) => dex[k]).length}/${ks.length}</small>`;
+    b.classList.toggle('on', g.id === dexGroup);
+  }
+  const g = DEX_GROUPS.find((x) => x.id === dexGroup), grid = dexEl.querySelector('.grid');
+  grid.innerHTML = '';
+  const draws = [];
+  for (const [type, desc] of Object.entries(g.types)) {
+    const def = TYPES[type], seen = !!dex[type];
+    const card = document.createElement('div');
+    card.className = 'card' + (seen ? '' : ' unknown');
+    const tag = !seen ? '' : def.ride ? '🐴 태워 줘요' : !def.edible ? '💛 같이 노는 친구' : z.eaten[type] ? `🍖 ${z.eaten[type]}번 · ${gainText(def)}` : `먹으면 ${gainText(def)}`;
+    card.innerHTML = `<canvas></canvas><b>${seen ? def.name : '???'}</b><div class="d">${seen ? desc : `${g.name} 어딘가에 있어요`}</div>${tag ? `<div class="tag">${tag}</div>` : ''}`;
+    grid.appendChild(card);
+    draws.push([card.firstChild, type, seen]);
+  }
+  for (const [cv, type, seen] of draws) {
+    const c = createCreature(type, 0, 0, { mode: 'idle', anim: 1, color: '#f7a6b8', fur: '#f4a259', coat: 0 });
+    renderer.debugCreature(cv, c, DEX_UNITS[type] || 30);
+    if (!seen) { const x = cv.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'source-in'; x.fillStyle = 'rgba(120,100,80,0.35)'; x.fillRect(0, 0, cv.width, cv.height); x.globalCompositeOperation = 'source-over'; }
+  }
+}
+function openDex() { dexBtn.classList.remove('new'); dexEl.classList.add('show'); drawDex(); }
+dexBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); sound.click(); openDex(); });
+dexEl.querySelector('.close').addEventListener('pointerdown', (e) => { e.preventDefault(); sound.click(); dexEl.classList.remove('show'); });
+dexEl.addEventListener('pointerdown', (e) => { if (e.target === dexEl) { e.preventDefault(); dexEl.classList.remove('show'); } });
+
 let panelTimer = 0;
 window.__game = state; window.__sound = sound; window.__renderer = renderer; // 개발용: 브라우저 콘솔에서 상태 확인
 // 개발용: 화면이 백그라운드여도 n프레임 강제로 진행
@@ -183,6 +230,12 @@ function frame(now) {
   minimap.update(dt);
   if (chars.classList.contains('show')) for (const [id, b] of Object.entries(charCards)) if (CHARACTERS[id].race === shownRace) renderer.portrait(b.firstChild, id, id === picked);
 
+  const dexNew = state.events.filter((e) => e.type === 'dexNew');
+  if (dexNew.length) {
+    dexBtn.classList.add('new');
+    showToast(dexNew.length > 1 ? `📖 도감에 ${dexNew.length}마리가 새로 기록됐어요!` : `📖 도감에 ${withSubjectParticle(TYPES[dexNew[0].creature].name)} 새로 기록됐어요!`, 2);
+    if (dexEl.classList.contains('show')) drawDex();
+  }
   for (const e of state.events) {
     if (e.type === 'trait') showToast(TRAIT_TEXT[e.trait]);
     if (e.type === 'eat') showToast(`${withObjectParticle(TYPES[e.creature].name)} 먹었어요`, 1.4);
@@ -233,7 +286,7 @@ function frame(now) {
   // 지금 켜져 있는 자세/이동 방식 버튼 표시
   const z = state.zombie;
   // 뱀파이어는 '기기' 자리에 '박쥐' 변신 버튼
-  const crawlText = raceOf(z) === 'vampire' ? '🦇<small>박쥐</small>' : '🐛<small>기기</small>';
+  const crawlText = { vampire: '🦇<small>박쥐</small>', werewolf: '🐺<small>늑대</small>' }[raceOf(z)] || '🐛<small>기기</small>';
   if (crawlBtn.innerHTML !== crawlText) crawlBtn.innerHTML = crawlText;
   for (const b of actionBtns) {
     const a = b.dataset.action;

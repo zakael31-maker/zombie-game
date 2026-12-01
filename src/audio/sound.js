@@ -4,7 +4,7 @@
 // - 좀비: 발소리(걷기/기기/뛰기), 냠냠, 새 특징 생길 때 반짝 소리, 누우면 코골이
 // - 생명체: 도망갈 때 찍, 거북이 숨기·고슴도치 몸 말기 뽁, 개구리 개굴, 나비 변신 반짝
 import { TYPES } from '../game/creatures.js';
-import { nightAmount, isBat } from '../game/game.js';
+import { nightAmount, isBat, isWolf } from '../game/game.js';
 import { biomeIdAt } from '../game/biomes.js';
 import { coastX } from '../game/world.js';
 
@@ -321,9 +321,11 @@ export function createSound() {
 
     // 발소리: 걸음 주기(walkAnim)가 반 바퀴 돌 때마다 (눈 위는 뽀드득, 얼음은 톡)
     const ground = z.onIce ? 'ice' : inSnow ? 'snow' : inDesert || bid === 'beach' ? 'sand' : 'grass';
-    const stepIdx = Math.floor(z.walkAnim * (z.riding ? 2 : 1) / Math.PI);
+    const wolf = isWolf(z);
+    const stepIdx = Math.floor(z.walkAnim * (z.riding || wolf ? 2 : 1) / Math.PI);
     if (z.riding) { if (z.moving && stepIdx !== lastStep && (z.moveMode !== 'run' || stepIdx % 2 === 0)) sfx.hoof(z.moveMode === 'run', ground, stepIdx % 2); }
     else if (isBat(z)) { if (z.moving && stepIdx !== lastStep) sfx.flap(); }
+    else if (wolf) { if (z.moving && stepIdx !== lastStep) sfx.step('crawl', ground); } // 늑대: 폭신한 발바닥으로 타닥타닥
     else if (z.moving && stepIdx !== lastStep && (ground === 'ice' || !playStep(ground, z.moveMode))) sfx.step(z.moveMode, ground);
     slideTimer -= dt;
     if (z.sliding && slideTimer <= 0) { sfx.slide(); slideTimer = 0.45; }

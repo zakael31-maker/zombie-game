@@ -3,6 +3,7 @@ import { generateWorld, isBlocked, isIce, forgetFar, MAP } from './world.js';
 import { TYPES, TRAIT_NEED, streamCreatures, updateCreature, updateFriend, updateCaptive, dropPrey, createCreature, knockFoe, maxHpOf } from './creatures.js';
 import { dist, clamp, rand } from '../core/rng.js';
 import { houseDoorNear, enterHouse, leaveHouse, moveInside } from './interior.js';
+import { noticeCreatures } from './dex.js';
 
 export const DAY_LENGTH = 300; // 하루 = 5분
 const SAVE_KEY = 'zombie-world-save-v1';
@@ -40,9 +41,12 @@ export const CHARACTERS = {
   fluff:  { race: 'werewolf', name: '솜사탕', emoji: '☁️', speed: 54, power: 1, hp: 10, desc: '하얀 솜털 늑대. 살금살금, 동물들이 덜 놀라요' },
 };
 export const raceOf = (z) => CHARACTERS[z.char]?.race || 'zombie';
-// 뱀파이어는 '기기' 대신 작은 박쥐로 변신해서 파닥파닥 날아다닌다 (걷기보다 조금 빠르고, 동물들이 덜 놀란다)
+// '기기' 버튼은 종족마다 변신: 뱀파이어는 작은 박쥐(파닥파닥, 걷기보다 조금 빠름), 늑대인간은 커다란 늑대(말이 달리는 것보다 빠름)
 export const BAT_MULT = 1.2;
-export const isBat = (z) => raceOf(z) === 'vampire' && z.moveMode === 'crawl' && !z.riding && !z.restPose && !(z.fainted > 0);
+const FORMS = { vampire: 'bat', werewolf: 'wolf' };
+export const formOf = (z) => (z.moveMode === 'crawl' && !z.riding && !z.restPose && !(z.fainted > 0) && FORMS[raceOf(z)]) || null;
+export const isBat = (z) => formOf(z) === 'bat';
+export const isWolf = (z) => formOf(z) === 'wolf';
 const OLD_BASE = { speed: 38, power: 1 }; // 캐릭터가 생기기 전 좀비의 시작 능력치
 
 // 캐릭터 고르기/바꾸기: 그동안 먹어서 늘어난 만큼은 그대로 둔다
@@ -63,6 +67,7 @@ export const needsCharacter = (state) => !CHARACTERS[state.zombie.char];
 export const REST_POSES = ['sit', 'prone', 'lie'];
 // 말 타기: 좀비 속도에 이만큼 더하고, 뛰기를 켜면 다그닥 달린다
 const RIDE_BONUS = 55, RIDE_RUN = 1.6, RIDE_RANGE = 46;
+const WOLF_MULT = 1.15;
 export const ridden = (state) => state.creatures.find((c) => c.ridden);
 // 체력: 힘이 셀수록 많다. 맞으면 줄고, 쉬면 찬다. 0이 되면 잠깐 기절했다가 다시 꽉 차서 일어난다
 // 캐릭터마다 기본 체력이 다르고(CHARACTERS.hp), 힘이 세질수록 조금씩 늘어난다
@@ -107,10 +112,12 @@ export function createGame() {
     saveTimer: 0,
     forgetTimer: 0,
     explored: loadExplored(saved?.explored),
+    dex: saved?.dex ?? {}, // 도감: 만난 생명체 { type: 1 }
     inside: null,   // 집 안이면 { house, room, x, y } (방 좌표)
     nearDoor: null, // 들어갈 수 있는 집
   };
   zombie.hp = Math.min(zombie.hp, maxHp(zombie));
+  for (const k of Object.keys(zombie.eaten).concat(saved?.friends || [])) if (TYPES[k]) state.dex[k] = 1; // 예전에 먹었거나 친구인 애는 이미 만난 걸로
   // 혹시 저장된 자리가 막힌 곳이면 시작 지점으로
   if (isBlocked(world, zombie.x, zombie.y, 11)) { zombie.x = world.spawn.x; zombie.y = world.spawn.y; }
   markExplored(state);
@@ -155,7 +162,7 @@ export function updateGame(state, dt, input) {
     if (state.inside && (a === 'ride' || a === 'fetch')) continue; // 집 안에선 말·친구 명령 없음
     if (a === 'ride') toggleRide(state);
     else if (a === 'crawl' && z.riding) continue; // 말 위에선 기어가기 없음
-    else if (REST_POSES.includes(a)) { if (ridden(state)) toggleRide(state); if (isBat(z)) z.moveMode = 'walk'; z.restPose = z.restPose === a ? null : a; }
+    else if (REST_POSES.includes(a)) { if (ridden(state)) toggleRide(state); if (formOf(z)) z.moveMode = 'walk'; z.restPose = z.restPose === a ? null : a; }
     else if (a === 'crawl' || a === 'run') z.moveMode = z.moveMode === a ? 'walk' : a;
     else if (a === 'fetch') sendFetch(state);
     else if (a?.type === 'release') release(state, a.id);
@@ -196,7 +203,7 @@ export function updateGame(state, dt, input) {
     const dx = (input.x / len) * k;
     if (Math.abs(dx) > 0.1) z.facing = Math.sign(dx);
     const cur = moveSpeed(state) * k;
-    z.walkAnim += dt * (z.riding ? 4 + cur / 16 : z.moveMode === 'crawl' ? 3 + cur / 6 : 3 + cur / 12);
+    z.walkAnim += dt * (z.riding || isWolf(z) ? 4 + cur / 16 : z.moveMode === 'crawl' ? 3 + cur / 6 : 3 + cur / 12);
     z.idleTime = 0;
   } else {
     z.idleTime += dt;
@@ -258,6 +265,7 @@ export function updateGame(state, dt, input) {
   if (state.streamTimer <= 0) {
     streamCreatures(state);
     markExplored(state);
+    noticeCreatures(state);
     state.streamTimer = 0.5;
   }
   state.forgetTimer -= dt;
@@ -305,6 +313,7 @@ function hitFoe(state, c) {
 function moveSpeed(state) {
   const z = state.zombie;
   if (z.riding) return (z.speed + RIDE_BONUS) * (z.moveMode === 'run' ? RIDE_RUN : 1);
+  if (isWolf(z)) return (z.speed + RIDE_BONUS) * RIDE_RUN * WOLF_MULT; // 말이 다그닥 달리는 것보다 빠르게
   return z.speed * (isBat(z) ? BAT_MULT : MOVE_MULT[z.moveMode]);
 }
 
@@ -477,6 +486,7 @@ function save(state) {
       friends: friendsOf(state).map((c) => c.type),
       riding: ridden(state)?.coat ?? null,
       explored: packExplored(state.explored),
+      dex: state.dex,
     }));
   } catch {}
 }

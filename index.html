@@ -138,6 +138,34 @@
     #chars .tabs button.on { background: #fff; box-shadow: 0 0 0 3px #ff8fa3; }
     #chars .race-note { font-size: 12px; color: #8a7a68; margin-top: -6px; }
     #chars .note { font-size: 12px; color: #8a7a68; margin-top: -6px; }
+    /* 도감: 지도 아래 📖 버튼 → 지역별 생명체 카드 */
+    #dexBtn { position: fixed; top: calc(env(safe-area-inset-top) + 156px); right: calc(env(safe-area-inset-right) + 37px);
+      width: 40px; height: 40px; border-radius: 50%; border: none; font-size: 19px;
+      background: rgba(255,250,240,0.85); box-shadow: 0 2px 6px rgba(0,0,0,0.1); touch-action: none; }
+    #dexBtn.new::after { content: ''; position: absolute; top: 2px; right: 2px; width: 10px; height: 10px; border-radius: 50%; background: #ff6b81; border: 2px solid #fffaf0; }
+    #dex { position: fixed; inset: 0; z-index: 55; display: none; align-items: center; justify-content: center;
+      background: rgba(60,50,40,0.45); padding: calc(env(safe-area-inset-top) + 12px) 12px calc(env(safe-area-inset-bottom) + 12px); }
+    #dex.show { display: flex; }
+    #dex .box { width: min(100%, 720px); max-height: 100%; display: flex; flex-direction: column; gap: 10px;
+      background: #fffaf0; border-radius: 26px; padding: 14px 12px 12px; box-shadow: 0 8px 30px rgba(0,0,0,0.3); color: #5a4a3a; }
+    #dex .top { display: flex; align-items: center; gap: 10px; padding: 0 4px; }
+    #dex h2 { margin: 0; font-size: 20px; flex: 1; }
+    #dex h2 small { font-size: 14px; color: #8a7a68; margin-left: 6px; }
+    #dex .close { border: none; background: #f3e8d4; color: #5a4a3a; width: 36px; height: 36px; border-radius: 50%; font-size: 16px; font-weight: 800; }
+    #dex .tabs { display: flex; gap: 6px; overflow-x: auto; padding: 4px; scrollbar-width: none; }
+    #dex .tabs button { flex: none; border: none; border-radius: 999px; padding: 7px 12px; font-size: 14px; font-weight: 800; font-family: inherit;
+      color: #5a4a3a; background: #f3e8d4; white-space: nowrap; }
+    #dex .tabs button.on { background: #fff; box-shadow: 0 0 0 3px #ff8fa3; }
+    #dex .tabs button small { font-weight: 700; opacity: 0.7; margin-left: 3px; }
+    #dex .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; overflow-y: auto; padding: 2px 4px 4px; }
+    #dex .card { background: #fff; border-radius: 18px; padding: 6px 6px 8px; text-align: center; box-shadow: 0 2px 0 rgba(90,74,58,0.12);
+      display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+    #dex .card canvas { width: 100%; height: 70px; }
+    #dex .card b { font-size: 14px; }
+    #dex .card .d { font-size: 11px; line-height: 1.3; opacity: 0.85; }
+    #dex .card .tag { font-size: 11px; font-weight: 700; color: #8a6a4a; background: #f7efe0; border-radius: 999px; padding: 2px 8px; margin-top: 2px; }
+    #dex .card.unknown { background: #f5eee2; }
+    #dex .card.unknown b { color: #a89880; }
   </style>
 </head>
 <body>
@@ -148,6 +176,8 @@
   <button id="charBtn" aria-label="캐릭터 바꾸기">🧟</button>
   <div id="chars"><h2>누구랑 놀까요?</h2><div class="tabs"></div><div class="race-note"></div><div class="grid"></div><button class="go">이 친구로 시작!</button><div class="note"></div></div>
   <canvas id="minimap" aria-label="지도"></canvas>
+  <button id="dexBtn" aria-label="도감">📖</button>
+  <div id="dex"><div class="box"><div class="top"><h2>📖 도감<small></small></h2><button class="close" aria-label="닫기">✕</button></div><div class="tabs"></div><div class="grid"></div></div></div>
   <div id="bigmap"><canvas></canvas><div class="info"></div></div>
   <div id="hint">화면을 끌어서 이동 · 냠! 먹기 · 물기로 친구 만들기</div>
   <div id="actions">

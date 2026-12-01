@@ -3,7 +3,7 @@
 import { MAP, CHUNK, chunksInRect, featuresInRect, inFeature, pondAt, coastX } from '../game/world.js';
 import { BIOMES, biomeAt, biomeIdAt } from '../game/biomes.js';
 import { TYPES, maxHpOf } from '../game/creatures.js';
-import { nightAmount, DAY_LENGTH, raceOf, isBat } from '../game/game.js';
+import { nightAmount, DAY_LENGTH, raceOf, isBat, isWolf, formOf } from '../game/game.js';
 import { mulberry32, clamp, hash2 } from '../core/rng.js';
 
 const TAU = Math.PI * 2;
@@ -2030,7 +2030,7 @@ export function createRenderer(canvas, state) {
     ctx = keep;
   }
   // 뱀파이어 박쥐 변신: 동글동글 털뭉치 몸 + 망토 색 날개, 얼굴은 그 캐릭터 눈 색 그대로
-  let wasBat = null;
+  let wasForm; // 지난 프레임의 변신 모습 (처음엔 undefined → 연기 없이 시작)
   function drawBat(z, s) {
     const fly = z.moving ? 15 : 9, f = t * fly + (z.walkAnim || 0) * 0.2;
     const lift = Math.sin(f); // 1 = 날개 위, -1 = 아래
@@ -2113,12 +2113,108 @@ export function createRenderer(canvas, state) {
     }
     ctx.restore();
   }
+  // 늑대인간 '기기' 변신: 네 발로 신나게 달리는 커다란 늑대 (말보다 빠르다)
+  function drawWolf(z, s) {
+    const u = s / 30 * 1.3; // 말과 비슷한 크기로
+    const run = z.moving, ph = (z.walkAnim || 0) * 2;
+    const eat = z.eatAnim > 0 ? Math.sin(Math.min(1, z.eatAnim) * Math.PI) : 0;
+    const fur = ZC.body, dk = ZC.dark, lt = ZC.light, head = ZC.skin;
+    ctx.save(); ctx.scale(u, u); ctx.translate(-4, 0); // 코끝이 스티커 테두리 밖으로 안 잘리게 살짝 뒤로
+    // 달릴 땐 통통 튀고, 몸이 늘었다 줄었다 (깡충 뛰는 늑대 달리기)
+    const bob = run ? Math.abs(Math.sin(ph)) * 3.2 : Math.sin(t * 1.8) * 0.3;
+    const stretch = run ? Math.sin(ph) * 0.08 : 0;
+    const by = 13 + bob;
+    const tilt = run ? Math.cos(ph) * 0.06 : 0;
+    ctx.translate(0, -by); ctx.rotate(-tilt); ctx.translate(0, by);
+    // 다리: 뒷다리 한 쌍, 앞다리 한 쌍이 번갈아 뻗는다
+    const leg = (x, k, back) => {
+      const a = run ? Math.sin(ph + k) * 0.75 * (x > 0 ? 1 : -1) : 0;
+      const lift = run ? Math.max(0, Math.sin(ph + k + 1.2)) * 2.5 : 0;
+      ctx.save(); ctx.translate(x * (1 + stretch), -by + 3); ctx.rotate(a);
+      const L = by - 3 - lift;
+      ctx.fillStyle = back ? dk : fur; rr(-2.6, -1, 5.2, L, 2.6);
+      ctx.fillStyle = back ? darken(lt, 0.85) : lt; ctx.beginPath(); ctx.ellipse(0.8, L - 0.6, 3.2, 2, 0, 0, TAU); ctx.fill();
+      if (zChar === 'dash' && !back) { ctx.fillStyle = '#ffb33a'; rr(-2.6, L - 5, 5.2, 2.2, 1); }
+      ctx.restore();
+    };
+    leg(-10, 0.5, true); leg(11, 0.5 + Math.PI, true);
+    // 꼬리: 복슬복슬, 가만히 있으면 살랑살랑, 달리면 뒤로 쭉
+    const wag = run ? 0 : Math.sin(t * 7) * 0.35;
+    ctx.save(); ctx.translate(-14 * (1 + stretch), -by - 2); ctx.rotate((run ? 0.15 : -0.55) + wag);
+    ctx.fillStyle = fur; ctx.beginPath(); ctx.moveTo(0, -2.5); ctx.quadraticCurveTo(-9, -7, -16, -2); ctx.quadraticCurveTo(-9, 5, 0, 3); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = lt; ctx.beginPath(); ctx.ellipse(-14, -2, 3.2, 2.4, 0.2, 0, TAU); ctx.fill();
+    ctx.restore();
+    // 몸통 + 밝은 배 + 등 털
+    const bw = 16 * (1 + stretch);
+    ctx.fillStyle = fur; ctx.beginPath(); ctx.ellipse(0, -by, bw, 8.4, 0, 0, TAU); ctx.fill();
+    ctx.save(); ctx.beginPath(); ctx.ellipse(0, -by, bw, 8.4, 0, 0, TAU); ctx.clip();
+    ctx.fillStyle = lt; ctx.beginPath(); ctx.ellipse(2, -by + 7, bw * 0.8, 4.5, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = dk; ctx.beginPath(); ctx.ellipse(-2, -by - 8, bw * 0.85, 3.6, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.beginPath(); ctx.ellipse(-3, -by - 4.5, 7, 1.8, -0.05, 0, TAU); ctx.fill();
+    // 캐릭터 표시 (옆구리)
+    if (zChar === 'dash') { // 파란 번개
+      ctx.fillStyle = '#3f6fd8'; ctx.beginPath(); ctx.moveTo(-1, -by - 5); ctx.lineTo(-5, -by); ctx.lineTo(-2, -by); ctx.lineTo(-4, -by + 4.5); ctx.lineTo(2, -by - 1.5); ctx.lineTo(-1, -by - 1.5); ctx.lineTo(1.5, -by - 5); ctx.closePath(); ctx.fill();
+    } else if (zChar === 'fluff') { // 분홍 하트
+      ctx.fillStyle = '#ff8fb3'; circle(-4.2, -by - 1, 1.6); circle(-1.6, -by - 1, 1.6);
+      ctx.beginPath(); ctx.moveTo(-5.7, -by - 0.4); ctx.lineTo(-2.9, -by + 2.6); ctx.lineTo(-0.1, -by - 0.4); ctx.fill();
+    }
+    // 가슴 털뭉치
+    ctx.fillStyle = lt; for (const [x, y, r] of [[12, -by + 1, 4.2], [14, -by - 2.5, 3.6], [10, -by + 4, 3.2]]) circle(x * (1 + stretch), y, r);
+    // 앞다리
+    leg(-7, 0.5, false); leg(14, 0.5 + Math.PI, false);
+    // 머리 (먹을 땐 고개 숙여 앙)
+    const nod = run ? Math.sin(ph) * 1.4 : Math.sin(t * 1.8) * 0.4;
+    const hx = 20 * (1 + stretch) + eat * 3, hy = -by - 8 + nod + eat * 7;
+    ctx.save(); ctx.translate(hx, hy); ctx.rotate(eat * 0.5 + (run ? 0.1 : 0));
+    // 귀 (뒤쪽 귀 먼저, 달리면 뒤로 젖힌다)
+    const earBack = run ? 0.5 : 0;
+    for (const [ex, c] of [[-4.5, dk], [0, head]]) {
+      ctx.save(); ctx.translate(ex, -5); ctx.rotate(-0.15 - earBack);
+      ctx.fillStyle = c; ctx.beginPath(); ctx.moveTo(-3.2, 1); ctx.lineTo(zChar === 'fluff' ? 0.8 : 0, zChar === 'fluff' ? -6.5 : -8); ctx.lineTo(3, 1); ctx.closePath(); ctx.fill();
+      if (c === head) { ctx.fillStyle = '#f7b8c0'; ctx.beginPath(); ctx.moveTo(-1.6, 0); ctx.lineTo(0, -5); ctx.lineTo(1.6, 0); ctx.closePath(); ctx.fill(); }
+      ctx.restore();
+    }
+    // 머리 + 볼털
+    ctx.fillStyle = head; circle(0, 0, 7.6);
+    ctx.beginPath(); ctx.moveTo(-6, 3); ctx.lineTo(-9, 6.5); ctx.lineTo(-4, 6); ctx.closePath(); ctx.fill();
+    if (zChar === 'fluff') { ctx.fillStyle = '#ffffff'; for (let i = 0; i < 4; i++) circle(-4 + i * 2.6, -6.5 + Math.abs(i - 1.5) * 0.8, 2.2); }
+    // 주둥이 + 코
+    ctx.fillStyle = lt; ctx.beginPath(); ctx.ellipse(6.5, 2.4, 5.2, 3.6, 0.1, 0, TAU); ctx.fill();
+    ctx.fillStyle = ZC.line; ctx.beginPath(); ctx.ellipse(11.2, 1.2, 1.9, 1.4, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.5)'; circle(10.8, 0.7, 0.5);
+    // 입: 달리면 혀 내밀고 헥헥, 먹을 땐 앙
+    ctx.strokeStyle = ZC.line; ctx.lineWidth = 0.8; ctx.lineCap = 'round';
+    if (eat > 0.2) { ctx.fillStyle = '#7a3a3a'; ctx.beginPath(); ctx.ellipse(7.5, 5, 3, 1 + eat * 1.8, 0.1, 0, TAU); ctx.fill(); }
+    else {
+      ctx.beginPath(); ctx.moveTo(4.5, 4.2); ctx.quadraticCurveTo(7, 6, 9.5, 4); ctx.stroke();
+      if (run || z.idleTime < 2) { ctx.fillStyle = '#ff8a9a'; const tl = run ? 3 + Math.abs(Math.sin(ph)) * 1.2 : 2.4; rr(5.8, 4.6, 2.8, tl, 1.4); }
+    }
+    // 눈 (가끔 깜빡)
+    const blink = (t % 4.2) < 0.12;
+    if (blink) { ctx.beginPath(); ctx.moveTo(1.2, -1.4); ctx.lineTo(4.2, -1.4); ctx.stroke(); }
+    else {
+      ctx.fillStyle = ZC.eye; circle(2.8, -1.4, 1.9);
+      ctx.fillStyle = '#fff'; circle(3.4, -2.1, 0.7);
+    }
+    if (zChar === 'bear') { ctx.lineWidth = 1.3; ctx.beginPath(); ctx.moveTo(0.6, -4.4); ctx.lineTo(5, -3.8); ctx.stroke(); } // 짙은 눈썹
+    blush(2.5, 2.6, 1.6, 0.45);
+    ctx.restore();
+    // 누렁이: 목에 빨간 두건
+    if (zChar === 'wolf') {
+      ctx.fillStyle = '#e05a4a'; ctx.save(); ctx.translate(15 * (1 + stretch), -by - 3); ctx.rotate(0.35);
+      rr(-1.6, -5, 4, 10, 2); ctx.beginPath(); ctx.moveTo(1, 0); ctx.lineTo(5.5, 2); ctx.lineTo(1.5, 5.5); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = '#fff4e8'; circle(0.4, -2.6, 0.55); circle(0.4, 1.6, 0.55); circle(3.2, 2.6, 0.5);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
   function drawZombie(z) {
     ZC = LOOKS[z.char] || LOOKS.sprout;
     zRace = raceOf(z); zChar = z.char;
     const s = 30 * ZC.size * (1 + Math.min(z.power, 40) * 0.012);
     zPincers = z.traits.includes('pincers');
-    const bat = isBat(z);
+    const bat = isBat(z), wolf = isWolf(z), form = formOf(z);
     const p = zombiePose(z, s);
     const hipY = p.hipY * s;
     // 말 타기: 말을 먼저 그리고, 좀비는 안장 위에 앉힌다
@@ -2132,11 +2228,12 @@ export function createRenderer(canvas, state) {
       ctx.restore();
       if (gait === 'gallop' && Math.random() < 0.35) particles.push({ x: z.x - z.facing * 10, y: z.y - 1, vx: -z.facing * (12 + Math.random() * 18), vy: -10 - Math.random() * 8, life: 0.5, kind: 'dust' });
     } else if (bat) shadow(z.x, z.y, s * 0.28, s * 0.08);
+    else if (wolf) shadow(z.x, z.y, s * 0.85, s * 0.2, 1.6);
     else shadow(z.x + (p.legs === 'prone' ? -s * 0.1 : 0), z.y, s * p.shadow, s * 0.12);
     // 변신하는 순간 뿅 연기
-    if (z === state.zombie && bat !== wasBat) {
-      if (wasBat !== null) for (let i = 0; i < 9; i++) { const a = (i / 9) * TAU; particles.push({ x: z.x + Math.cos(a) * s * 0.3, y: z.y - s * 0.8 + Math.sin(a) * s * 0.3, vx: Math.cos(a) * 26, vy: Math.sin(a) * 26 - 8, life: 1.4, kind: 'smoke', r: s * 0.12 }); }
-      wasBat = bat;
+    if (z === state.zombie && form !== wasForm) {
+      if (wasForm !== undefined) for (let i = 0; i < 9; i++) { const a = (i / 9) * TAU; particles.push({ x: z.x + Math.cos(a) * s * 0.3, y: z.y - s * 0.8 + Math.sin(a) * s * 0.3, vx: Math.cos(a) * 26, vy: Math.sin(a) * 26 - 8, life: 1.4, kind: 'smoke', r: s * 0.12 }); }
+      wasForm = form;
     }
 
     // 몸 전체를 작은 캔버스에 먼저 그리고, 둘레에 스티커 같은 외곽선을 둘러서 붙인다
@@ -2156,6 +2253,7 @@ export function createRenderer(canvas, state) {
     ctx.scale(z.facing, 1);
 
     if (bat) drawBat(z, s);
+    else if (wolf) drawWolf(z, s);
     else {
     drawLegs(p, s, hipY);
 
@@ -4669,7 +4767,7 @@ export function createRenderer(canvas, state) {
     if (breathT > 0) return;
     breathT = 1.6 + Math.random() * 1.4;
     const s = 30 * (1 + Math.min(z.power, 40) * 0.012);
-    const low = z.pose === 'lie' || z.pose === 'prone' || (z.pose === 'crawl' && !isBat(z));
+    const low = z.pose === 'lie' || z.pose === 'prone' || (z.pose === 'crawl' && !formOf(z));
     const mx = z.x + z.facing * s * 0.25, my = z.y - (low ? s * 0.45 : s * 1.12);
     for (let i = 0; i < 3; i++) particles.push({ x: mx, y: my, vx: z.facing * (8 + i * 4), vy: -4 - i * 2, life: 1.1 + i * 0.15, kind: 'breath', r: 1.6 + i * 0.6 });
     // 근처 겨울 친구들도 가끔
@@ -4968,7 +5066,7 @@ export function createRenderer(canvas, state) {
   function debugCreature(cv, c, units = 30) {
     const d = 2; cv.width = cv.clientWidth * d; cv.height = cv.clientHeight * d;
     const g = cv.getContext('2d'), k = cv.height / units; g.setTransform(k, 0, 0, k, cv.width / 2, cv.height * 0.88);
-    const keep = ctx; ctx = g; drawCreatureBody({ ...c, x: 0, y: 0 }, 0); ctx = keep;
+    const keep = ctx; ctx = g; if (c.type === 'duck') drawDuck({ ...c, x: 0, y: -3 }); else drawCreatureBody({ ...c, x: 0, y: 0 }, 0); ctx = keep; // 오리는 물 위 층에서 따로 그린다
   }
   // ================= 집 안 =================
   // 방 좌표 그대로 그린다: 뒷벽(위) → 바닥 → 깔개 → 가구·사람·좀비(앞뒤 순서) → 앞벽(문)
