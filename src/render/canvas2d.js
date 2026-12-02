@@ -4828,7 +4828,7 @@ export function createRenderer(canvas, state) {
   }
 
   // ---- 바람에 흔들리는 풀 포기: 조각마다 정해진 자리 (바닥 그림 위에 따로 그려서 움직인다) ----
-  const GRASS_N = { meadow: 150, jungle: 170, beach: 26, desert: 16 };
+  const GRASS_N = { meadow: 75, jungle: 85, beach: 13, desert: 8 };
   const nearPath = (world, x, y, R) => {
     for (const p of world.paths) for (let i = 0; i < p.length - 1; i++) {
       const [ax, ay] = p[i], [bx, by] = p[i + 1], dx = bx - ax, dy = by - ay;
