@@ -74,16 +74,20 @@ export function createRenderer(canvas, state) {
 
     drawTerrain(state.world, view);
     const ponds = featuresInRect(state.world, view.x0, view.y0, view.x1, view.y1).filter((f) => f.kind === 'pond');
-    drawWaterShimmer(ponds, view, dt);
-    drawSea(state.world, view, dt);
-
     // 화면에 걸친 조각들의 물체만 그린다
     const chunks = [...chunksInRect(state.world, view.x0, view.y0, view.x1, view.y1)];
+    drawReflections(ponds, chunks, state, view, night);
+    drawWaterShimmer(ponds, view, dt);
+    drawSea(state.world, view, dt);
+    treeLife(chunks, z, dt, view);
+    updateSquish(z, dt);
+
     for (const ch of chunks) {
-      for (const f of ch.flowers) if (inView(f)) drawFlower(f);
-      for (const m of ch.mushrooms) if (inView(m)) drawMushroom(m);
       for (const r of ch.rocks) if (inView(r)) drawRock(r);
+      for (const m of ch.mushrooms) if (inView(m)) drawMushroom(m);
     }
+    drawGrass(chunks, view, z, state.world);
+    for (const ch of chunks) for (const f of ch.flowers) if (inView(f)) drawFlower(f, z);
 
     for (const c of state.creatures) if (c.type === 'meerkat' && c.burrow?.owner === c.id && inView(c.burrow)) drawBurrow(c.burrow);
     drawSnailTrails(state, view);
@@ -112,6 +116,7 @@ export function createRenderer(canvas, state) {
     else if (state.nearEdible) drawTargetRing(state.nearEdible);
     else if (state.nearRide) drawTargetRing(state.nearRide, 20);
     drawParticles(dt);
+    dappledLight(state, view, night);
     updateTumbleweeds(dt, view, state.world);
     drawClouds(view, night);
     updateMotes(dt, night, halfW, halfH, state.world);
@@ -133,6 +138,8 @@ export function createRenderer(canvas, state) {
       for (const c of state.creatures) if (c.type === 'starry' && inView(c)) glow(c.x, c.y - 10, 26, `rgba(255,190,120,${0.35 * night + 0.05})`);
       for (const c of state.creatures) if (c.type === 'prickle' && inView(c)) glow(c.x, c.y - 20, 28, `rgba(255,150,190,${0.35 * night + 0.05})`);
       if (z.traits.includes('glow')) glow(z.x, z.y - 22, 46, `rgba(150,255,200,${0.3 * night + 0.08})`);
+      glow(z.x, z.y - 16, 95, `rgba(255,214,150,${0.2 * night})`); // 좀비 주변이 은은하게
+      for (const c of state.creatures) if (c.friend && inView(c)) glow(c.x, c.y - 8, 34, `rgba(255,214,150,${0.09 * night})`);
       updateFireflies(dt, night, halfW, halfH);
       ctx.restore();
     }
@@ -723,10 +730,12 @@ export function createRenderer(canvas, state) {
   }
 
   // ================= 바닥 장식 =================
-  function drawFlower(f) {
-    const sway = Math.sin(t * 1.5 + f.x) * 0.8;
+  function drawFlower(f, z) {
+    const lean = windAt(f.x, f.y) * 0.8 + (z ? pushAt(f.x, f.y, z) : 0);
     const v = Math.floor(f.x) % 2;
-    stamp(sprite('flower' + f.color + v, 18, 20, 9, 9, () => paintFlower(f.color, v)), f.x + sway, f.y, f.s);
+    ctx.save(); ctx.translate(f.x, f.y + 9 * f.s); ctx.transform(1, 0, -lean * 0.22, 1, 0, 0);
+    stamp(sprite('flower' + f.color + v, 18, 20, 9, 9, () => paintFlower(f.color, v)), 0, -9 * f.s, f.s);
+    ctx.restore();
   }
   function paintFlower(col, v) {
     const s = 3.2;
@@ -835,13 +844,23 @@ export function createRenderer(canvas, state) {
   // ================= 나무와 집 =================
   function drawTree(tr, z) {
     const s = tr.size;
-    const sway = Math.sin(t * 0.9 + tr.phase) * 1.5 + Math.sin(t * 2.3 + tr.phase * 2) * 0.4;
+    const sway = Math.sin(t * 0.9 + tr.phase) * 1.5 + Math.sin(t * 2.3 + tr.phase * 2) * 0.4 + gustAt(tr.x, tr.y) * 2.5 + (tr.shake ? Math.sin(t * 38) * tr.shake * 5 : 0);
     const sw = tr.kind === 'saguaro' ? 12 : tr.kind === 'prickly' ? 15 : tr.kind === 'palm' ? 17 : tr.kind === 'jtree' ? 30 : tr.kind === 'banana' ? 18 : 22;
     shadow(tr.x, tr.y, sw * s, (sw / 2.75) * s, 1.6);
     // 좀비가 나무 뒤에 있으면 반투명하게
     const behind = z.y < tr.y && z.y > tr.y - 70 * s && Math.abs(z.x - tr.x) < 30 * s;
+    const spr = treeSprite(tr);
+    // 바람: 뿌리는 고정, 위로 갈수록 더 흔들림 (기울이기)
+    ctx.save();
+    ctx.translate(tr.x, tr.y);
+    ctx.transform(1, 0, -sway / 55, 1, 0, 0);
+    if (behind) ctx.globalAlpha = 0.45;
+    stamp(spr, 0, 0, s);
+    ctx.restore();
+  }
+  function treeSprite(tr) {
     const v = Math.floor(tr.phase * 7) % 3, fruit = tr.kind !== 'pine' && tr.phase > 4.5;
-    const spr = tr.kind === 'pine' ? sprite('pine' + v, 70, 90, 35, 84, () => paintPine(v))
+    return tr.kind === 'pine' ? sprite('pine' + v, 70, 90, 35, 84, () => paintPine(v))
       : tr.kind === 'snowpine' ? sprite('snowpine' + v, 70, 92, 35, 86, () => paintPine(v, true))
       : tr.kind === 'bare' ? sprite('bare' + v, 76, 80, 38, 74, () => paintBareTree(v))
       : tr.kind === 'saguaro' ? sprite('sag' + v + fruit, 64, 100, 32, 94, () => paintSaguaro(v, fruit))
@@ -850,13 +869,6 @@ export function createRenderer(canvas, state) {
       : tr.kind === 'jtree' ? sprite('jtree' + v + fruit, 104, 104, 52, 98, () => paintJungleTree(v, fruit))
       : tr.kind === 'banana' ? sprite('banana' + v, 80, 70, 40, 64, () => paintBanana(v))
       : sprite('tree' + v + fruit, 76, 78, 38, 72, () => paintRoundTree(v, fruit));
-    // 바람: 뿌리는 고정, 위로 갈수록 더 흔들림 (기울이기)
-    ctx.save();
-    ctx.translate(tr.x, tr.y);
-    ctx.transform(1, 0, -sway / 55, 1, 0, 0);
-    if (behind) ctx.globalAlpha = 0.45;
-    stamp(spr, 0, 0, s);
-    ctx.restore();
   }
   // ---- 사막 나무들 ----
   // 기둥 선인장: 굵은 몸통 + 위로 꺾인 팔, 세로 골과 작은 가시
@@ -2030,7 +2042,7 @@ export function createRenderer(canvas, state) {
     ctx = keep;
   }
   // 뱀파이어 박쥐 변신: 동글동글 털뭉치 몸 + 망토 색 날개, 얼굴은 그 캐릭터 눈 색 그대로
-  let wasForm; // 지난 프레임의 변신 모습 (처음엔 undefined → 연기 없이 시작)
+  let wasForm, zDustStep = 0; // 지난 프레임의 변신 모습 (처음엔 undefined → 연기 없이 시작)
   function drawBat(z, s) {
     const fly = z.moving ? 15 : 9, f = t * fly + (z.walkAnim || 0) * 0.2;
     const lift = Math.sin(f); // 1 = 날개 위, -1 = 아래
@@ -2307,8 +2319,14 @@ export function createRenderer(canvas, state) {
     outG.drawImage(bodyCv, 0, 0, OW, OH, 0, 0, OW, OH);
     const p0 = m.transformPoint(new DOMPoint(bx0, by0));
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // 말랑말랑: 발밑을 기준으로 가로세로를 살짝 (주인공만, 말 탔을 땐 빼고)
+    if (z === state.zombie && !horse && Math.abs(squish.q) > 0.004) {
+      const f = m.transformPoint(new DOMPoint(z.x, z.y + rideY));
+      ctx.translate(f.x, f.y); ctx.scale(1 + squish.q, 1 - squish.q); ctx.translate(-f.x, -f.y);
+    }
     ctx.drawImage(outCv, 0, 0, OW, OH, p0.x - pad, p0.y - pad, OW, OH);
     ctx.restore();
+    if (z === state.zombie && ctx === mainCtx) zSticker = { OW, OH, x: bx0 - pad / sc, y: by0 - pad / sc, w: OW / sc, h: OH / sc, fy: z.y };
 
     // 맞았을 때 빨갛게 번쩍
     if (z.hurt > 0) { ctx.save(); ctx.globalAlpha = z.hurt * 0.9; glow(z.x, z.y - s * 0.6, s * 1.1, 'rgba(255,90,100,0.55)'); ctx.restore(); }
@@ -2319,6 +2337,16 @@ export function createRenderer(canvas, state) {
     // 효과: 잠 / 뛸 때 먼지
     if (z.pose === 'lie' && !(z.fainted > 0) && Math.random() < 0.025) {
       particles.push({ x: z.x + z.facing * hx, y: z.y + hy - s * 0.3, vx: 8, vy: -14, life: 2, kind: 'z' });
+    }
+    // 걸음마다 발밑에 작은 흙먼지 (눈밭은 눈가루, 물 위 박쥐는 물결)
+    if (z === state.zombie && ctx === mainCtx) {
+      const st = Math.floor(z.walkAnim / Math.PI);
+      if (z.moving && st !== zDustStep && !horse && !isBat(z) && Math.random() < (z.pose === 'run' || isWolf(z) ? 1 : 0.55)) {
+        const col = snowK > 0.5 ? 'rgba(255,255,255,0.85)' : desK > 0.5 || beachK > 0.5 ? 'rgba(232,205,150,0.7)' : 'rgba(205,190,150,0.5)';
+        for (let i = 0; i < 2; i++) particles.push({ x: z.x - z.facing * (4 + i * 4), y: z.y - 1, vx: -z.facing * (6 + Math.random() * 10), vy: -4 - Math.random() * 6, life: 0.5, kind: 'dust', col, r: 1.2 });
+      }
+      zDustStep = st;
+      if (isBat(z) && z.moving && Math.random() < 0.08 && pondAt(state.world, z.x, z.y)) ripples.push({ x: z.x, y: z.y, life: 0 });
     }
     if (z.pose === 'run' && Math.random() < 0.25) {
       particles.push({ x: z.x - z.facing * s * 0.2, y: z.y - 2, vx: -z.facing * (10 + Math.random() * 15), vy: -8 - Math.random() * 8, life: 0.5, kind: 'dust' });
@@ -4788,6 +4816,181 @@ export function createRenderer(canvas, state) {
     ctx.setLineDash([]);
   }
 
+  // ================= 디테일: 바람 · 풀 · 물그림자 · 빛 =================
+  // 바람: 늘 살랑 + 화면을 가로질러 지나가는 돌풍 물결. 풀·꽃·나무·꽃잎이 같이 쓴다 (+ = 오른쪽으로 눕기)
+  function gustAt(x, y) { const g = Math.sin(t * 0.55 - (x + y * 0.35) * 0.0045); return g > 0 ? g * g * g : 0; }
+  function windAt(x, y) { return Math.sin(t * 1.7 + x * 0.05 + y * 0.03) * 0.3 + gustAt(x, y) * 1.7 + 0.15; }
+  // 좀비가 지나가면 풀·꽃이 옆으로 비켜 눕는다
+  function pushAt(x, y, z) {
+    const dx = x - z.x, dy = y - z.y;
+    if (dx > 20 || dx < -20 || dy > 9 || dy < -9 || isBat(z)) return 0;
+    return Math.sign(dx || 1) * (1 - Math.abs(dx) / 20) * (1 - Math.abs(dy) / 9) * 2.4;
+  }
+
+  // ---- 바람에 흔들리는 풀 포기: 조각마다 정해진 자리 (바닥 그림 위에 따로 그려서 움직인다) ----
+  const GRASS_N = { meadow: 150, jungle: 170, beach: 26, desert: 16 };
+  const nearPath = (world, x, y, R) => {
+    for (const p of world.paths) for (let i = 0; i < p.length - 1; i++) {
+      const [ax, ay] = p[i], [bx, by] = p[i + 1], dx = bx - ax, dy = by - ay;
+      const u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+      if (Math.hypot(x - ax - u * dx, y - ay - u * dy) < R) return true;
+    }
+    return false;
+  };
+  function grassOf(world, ch) {
+    if (ch.grass) return ch.grass;
+    const r = mulberry32(hash2(world.seed, ch.cx, ch.cy, 7177)), out = [];
+    const n = GRASS_N[biomeIdAt(world, ch.x0 + CHUNK / 2, ch.y0 + CHUNK / 2)] ?? 0;
+    for (let i = 0; i < n; i++) {
+      const x = ch.x0 + r() * CHUNK, y = ch.y0 + r() * CHUNK, v = Math.floor(r() * 3), s = 0.7 + r() * 0.6;
+      let b = biomeIdAt(world, x, y);
+      if (b === 'snow') continue;
+      if (b === 'desert' && inFeature(world, x, y, 'forest')) b = 'meadow'; // 오아시스 풀밭
+      else if (b === 'desert' && r() < 0.6) continue;
+      if (pondAt(world, x, y, 24) || x < coastX(world, y) + 60 || nearPath(world, x, y, 26)) continue;
+      if (inFeature(world, x, y, 'village', 0.8)) continue;
+      if (ch.houses.some((h) => Math.abs(x - h.x) < h.w / 2 + 12 && Math.abs(y - h.y) < h.h / 2 + 14)) continue;
+      out.push({ x, y, v, s, k: b === 'jungle' ? 'j' : b === 'beach' ? 'b' : b === 'desert' ? 'd' : 'm' });
+    }
+    ch.grass = out;
+    return out;
+  }
+  function paintGrass(k, v) {
+    const C = { m: ['#4f9a46', '#6fbe58', '#a8dc7a'], j: ['#2f7d43', '#46a052', '#8cd070'], b: ['#9cad5e', '#c2c879', '#e6e3a6'], d: ['#b89a5a', '#d2b475', '#efd9a0'] }[k];
+    const n = k === 'j' ? 7 : k === 'b' ? 6 : 5 + v, H = (k === 'j' ? 13 : k === 'b' ? 15 : 9) * (v === 2 ? 1.3 : 1);
+    ctx.lineCap = 'round';
+    // 뒤쪽 진한 잎 → 앞쪽 밝은 잎 (끝은 더 밝게)
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < n; i++) {
+      const u = (i / (n - 1) - 0.5) * 2, h = H * (0.65 + 0.35 * Math.cos(u * 1.2)) * (pass ? 0.8 : 1);
+      const bx = u * (k === 'j' ? 5 : 3.5), tx = bx + u * H * 0.45;
+      ctx.strokeStyle = pass ? C[1] : C[0]; ctx.lineWidth = k === 'j' ? 1.7 : 1.3;
+      ctx.beginPath(); ctx.moveTo(bx, 0); ctx.quadraticCurveTo(bx + u * 1.5, -h * 0.6, tx, -h); ctx.stroke();
+      if (pass) { ctx.strokeStyle = C[2]; ctx.lineWidth = 0.8; ctx.beginPath(); ctx.moveTo(bx + (tx - bx) * 0.7, -h * 0.75); ctx.lineTo(tx, -h); ctx.stroke(); }
+    }
+    if (k === 'm' && v === 1) { ctx.fillStyle = '#fffaf0'; circle(1.5, -H * 0.95, 1.3); ctx.fillStyle = '#ffd34d'; circle(1.5, -H * 0.95, 0.5); } // 꼬마 데이지
+    if (k === 'b' && v === 1) { ctx.fillStyle = '#d8c28a'; ctx.beginPath(); ctx.ellipse(2, -H * 0.9, 0.9, 2.4, 0.3, 0, TAU); ctx.fill(); } // 이삭
+  }
+  // 수백 포기를 그리므로 save/restore 없이 변환을 직접 계산해서 빠르게 (카메라는 회전이 없다)
+  function drawGrass(chunks, view, z, world) {
+    const M = ctx.getTransform(), A = M.a, D = M.d, E = M.e, F = M.f;
+    const small = A < SPR * 0.45 / 0.7;
+    for (const ch of chunks) for (const gr of grassOf(world, ch)) {
+      if (gr.x < view.x0 || gr.x > view.x1 || gr.y < view.y0 || gr.y > view.y1) continue;
+      const lean = windAt(gr.x, gr.y) + pushAt(gr.x, gr.y, z);
+      const sp = sprite('grass' + gr.k + gr.v, 30, 22, 15, 20, () => paintGrass(gr.k, gr.v)), k = gr.s;
+      ctx.setTransform(A, 0, A * -lean * 0.32, D * (1 - Math.abs(lean) * 0.04), A * gr.x + E, D * gr.y + F);
+      ctx.drawImage(small ? halfOf(sp) : sp.cv, -sp.ax * k, -sp.ay * k, sp.w * k, sp.h * k);
+    }
+    ctx.setTransform(M);
+  }
+
+  // ---- 나무: 좀비가 부딪히면 부르르 + 잎이 떨어지고, 열매 나무에선 가끔 사과가 툭 ----
+  let lastZX = 0, lastZY = 0, bumpCd = 0;
+  const isFruitTree = (tr) => tr.kind === 'round' && tr.phase > 4.5;
+  function treeLife(chunks, z, dt, view) {
+    bumpCd -= dt;
+    const stuck = z.moving && !isBat(z) && Math.hypot(z.x - lastZX, z.y - lastZY) < 0.15;
+    lastZX = z.x; lastZY = z.y;
+    for (const ch of chunks) for (const tr of ch.trees) {
+      if (tr.shake) tr.shake = Math.max(0, tr.shake - dt * 1.4);
+      if (tr.x < view.x0 || tr.x > view.x1 || tr.y < view.y0 || tr.y > view.y1) continue;
+      const fruit = isFruitTree(tr);
+      if (stuck && bumpCd <= 0 && Math.hypot(z.x - tr.x, z.y - tr.y) < 12 * tr.size + 20) {
+        tr.shake = 1; bumpCd = 0.9;
+        for (let i = 0; i < 6; i++) particles.push({ x: tr.x + (Math.random() - 0.5) * 40 * tr.size, y: tr.y - (35 + Math.random() * 25) * tr.size, vx: (Math.random() - 0.5) * 20, vy: 8 + Math.random() * 10, life: 2.2, kind: 'leaf', rot: Math.random() * TAU, col: tr.kind === 'pine' || tr.kind === 'snowpine' ? '#5f9a6a' : Math.random() < 0.3 ? '#e8c36a' : '#86c25a' });
+        if (fruit && Math.random() < 0.7) dropApple(tr);
+      }
+      if (fruit && Math.random() < dt * 0.012) dropApple(tr);
+    }
+  }
+  function dropApple(tr) {
+    const s = tr.size;
+    particles.push({ x: tr.x + (Math.random() - 0.5) * 34 * s, y: tr.y - 44 * s, vx: (Math.random() - 0.5) * 10, vy: 0, life: 7, kind: 'apple', gy: tr.y + 3 + Math.random() * 10, bounce: 0 });
+  }
+
+  // ---- 연못에 비친 그림자: 물가의 나무 · 생명체 · 좀비를 거꾸로 흐릿하게 (밤엔 별도 비친다) ----
+  let zSticker = null; // 지난 프레임 좀비 스티커 (outCv의 어느 부분을 어디에 붙였는지)
+  function drawReflections(ponds, chunks, state, view, night) {
+    const z = state.zombie;
+    for (const p of ponds) {
+      if (p.ice || p.x + p.rx < view.x0 || p.x - p.rx > view.x1 || p.y + p.ry < view.y0 || p.y - p.ry - 60 > view.y1) continue;
+      ctx.save();
+      ctx.beginPath(); ctx.ellipse(p.x, p.y, p.rx - 3, p.ry - 3, 0, 0, TAU); ctx.clip();
+      const near = (x, y, up) => y < p.y + p.ry && y > p.y - p.ry - up && Math.abs(x - p.x) < p.rx + 50;
+      ctx.globalAlpha = 0.3;
+      for (const ch of chunks) for (const tr of ch.trees) {
+        if (!near(tr.x, tr.y, 110 * tr.size)) continue;
+        const sway = Math.sin(t * 0.9 + tr.phase) * 1.5 + gustAt(tr.x, tr.y) * 2.5;
+        ctx.save(); ctx.translate(tr.x, tr.y + 2); ctx.scale(1, -0.92); ctx.transform(1, 0, -sway / 55, 1, 0, 0);
+        stamp(treeSprite(tr), 0, 0, tr.size);
+        ctx.restore();
+      }
+      for (const c of state.creatures) {
+        if (c.type === 'duck' || c.type === 'butterfly' || c.ridden || c.carriedBy || !near(c.x, c.y, 50)) continue;
+        ctx.save(); ctx.translate(0, c.y * 2 + 1); ctx.scale(1, -1);
+        c.friend ? drawFriend(c, night) : drawCreatureBody(c, night);
+        ctx.restore();
+      }
+      if (zSticker && near(z.x, z.y, 90)) {
+        const k = zSticker;
+        ctx.save(); ctx.translate(0, k.fy * 2 + 1); ctx.scale(1, -1);
+        ctx.drawImage(outCv, 0, 0, k.OW, k.OH, k.x, k.y, k.w, k.h);
+        ctx.restore();
+      }
+      // 물빛으로 살짝 덮어서 그림자를 물속에 가라앉힌다 + 가로 물결 줄
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(95,175,220,0.18)'; ctx.fillRect(p.x - p.rx, p.y - p.ry, p.rx * 2, p.ry * 2);
+      ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1;
+      for (let i = 0; i < 7; i++) {
+        const yy = p.y - p.ry + ((i * 37 + t * 6) % (p.ry * 2)), xx = p.x + Math.sin(i * 2.3 + t * 0.4) * p.rx * 0.4;
+        ctx.beginPath(); ctx.moveTo(xx - 14, yy); ctx.lineTo(xx + 14, yy); ctx.stroke();
+      }
+      // 밤: 물에 비친 별 + 달빛
+      if (night > 0.2) {
+        const r = mulberry32(strSeed(p.id || 'pp'));
+        ctx.fillStyle = '#fffbe0';
+        for (let i = 0; i < Math.round(p.rx / 12); i++) {
+          const a = r() * TAU, d = Math.sqrt(r()), tw = (Math.sin(t * (1.5 + r() * 2) + i) + 1) / 2;
+          ctx.globalAlpha = night * (0.25 + tw * 0.6);
+          circle(p.x + Math.cos(a) * p.rx * d * 0.9, p.y + Math.sin(a) * p.ry * d * 0.9, 0.7 + tw * 0.6);
+        }
+        ctx.globalAlpha = night * 0.5;
+        glow(p.x - p.rx * 0.25, p.y - p.ry * 0.2, Math.min(p.rx, p.ry) * 0.5, 'rgba(255,250,215,0.5)');
+      }
+      ctx.restore();
+    }
+  }
+
+  // ---- 빛: 낮엔 숲 바닥에 일렁이는 햇살 조각, 밤엔 좀비 주변이 은은하게 ----
+  function dappledLight(state, view, night) {
+    if (night > 0.85) return;
+    const k = (1 - night) * (1 - snowK * 0.5);
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (const f of featuresInRect(state.world, view.x0, view.y0, view.x1, view.y1)) {
+      if (f.kind !== 'forest' || f.oasis) continue;
+      const r = mulberry32(strSeed(f.id || 'forest')), n = Math.min(70, Math.round((f.r / 30) ** 2 * 0.5));
+      for (let i = 0; i < n; i++) {
+        const a = r() * TAU, d = Math.sqrt(r()) * f.r * 0.9, R = 10 + r() * 16, ph = r() * TAU;
+        const x = f.x + Math.cos(a) * d + Math.sin(t * 0.3 + ph) * 6, y = f.y + Math.sin(a) * d + Math.cos(t * 0.25 + ph) * 4;
+        if (x < view.x0 || x > view.x1 || y < view.y0 || y > view.y1) continue;
+        const b = 0.5 + 0.5 * Math.sin(t * 0.8 + ph);
+        glow(x, y, R, `rgba(255,245,190,${0.11 * b * k})`);
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---- 좀비 몸 말랑말랑: 출발하면 쭉 늘어나고 멈추면 꾹 눌린다 ----
+  const squish = { q: 0, v: 0, last: 0 };
+  function updateSquish(z, dt) {
+    const sp = z.moving ? Math.hypot(z.vx || 0, z.vy || 0) : 0;
+    squish.v += -(sp - squish.last) * 0.009;
+    if (z.eatAnim > 0.45) squish.v += dt * 6; // 냠! 할 때 꾹
+    squish.last = sp;
+    squish.v += (-squish.q * 170 - squish.v * 11) * dt;
+    squish.q = clamp(squish.q + squish.v * dt, -0.13, 0.13);
+  }
+
   // ================= 효과 =================
   const ALERT_SAY = { farmer: '이놈!', goose: '꽥!', bee: '윙!', villager: '어딜!', penguin: '퍽퍽!', monkey: '끼끼!', meerkat: '덤벼!', crab: '집게 맛 좀!' };
   const SQUIRM = {
@@ -4855,7 +5058,19 @@ export function createRenderer(canvas, state) {
       ctx.globalAlpha = Math.min(1, p.life);
       if (p.kind === 'heart') { ctx.fillStyle = '#ff7d9c'; heart(p.x, p.y, 4); }
       else if (p.kind === 'star') { ctx.fillStyle = '#ffd34d'; circle(p.x, p.y, 2.2); }
-      else if (p.kind === 'dust') { ctx.fillStyle = 'rgba(200,180,140,0.7)'; circle(p.x, p.y, 2 + (0.5 - p.life) * 6); }
+      else if (p.kind === 'dust') { ctx.fillStyle = p.col || 'rgba(200,180,140,0.7)'; circle(p.x, p.y, (p.r || 2) + (0.5 - p.life) * 6); }
+      else if (p.kind === 'leaf') {
+        p.vx += Math.sin(t * 3 + p.rot) * 30 * dt; p.vx *= 1 - dt; p.rot += dt * 4;
+        ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(Math.cos(p.rot * 1.7), 1);
+        ctx.fillStyle = p.col; ctx.beginPath(); ctx.ellipse(0, 0, 3, 1.5, 0, 0, TAU); ctx.fill(); ctx.restore();
+      } else if (p.kind === 'apple') { // 툭 떨어져서 통통 튀고, 잠깐 굴러 있다가 사라진다
+        if (p.bounce < 3) { p.vy += 320 * dt; if (p.y >= p.gy) { p.y = p.gy; p.vy = -p.vy * 0.35; p.vx = (p.vx || (Math.random() - 0.5) * 30) * 0.7; p.bounce++; if (p.bounce >= 3) { p.vy = 0; p.vx = 0; } } }
+        ctx.globalAlpha = Math.min(1, p.life);
+        ctx.fillStyle = 'rgba(40,70,40,0.2)'; ctx.beginPath(); ctx.ellipse(p.x, p.gy + 1.5, 2.6, 1, 0, 0, TAU); ctx.fill();
+        ctx.fillStyle = '#e8454e'; circle(p.x, p.y - 2, 2.6);
+        ctx.fillStyle = 'rgba(255,255,255,0.6)'; circle(p.x - 0.9, p.y - 3, 0.8);
+        ctx.fillStyle = '#5fa84e'; ctx.beginPath(); ctx.ellipse(p.x + 1, p.y - 5, 1.4, 0.7, -0.5, 0, TAU); ctx.fill();
+      }
       else if (p.kind === 'smoke') { ctx.globalAlpha = Math.min(1, p.life / 3) * 0.45; ctx.fillStyle = '#f4f1ec'; circle(p.x, p.y, p.r + (3 - p.life) * 3); p.vx += Math.sin(t + p.y * 0.05) * dt * 2; }
       else if (p.kind === 'breath') { ctx.globalAlpha = Math.min(1, p.life) * 0.55; ctx.fillStyle = '#ffffff'; circle(p.x, p.y, p.r + (1.3 - p.life) * 3); p.vx *= 1 - dt; }
       else if (p.kind === 'snowpuff') { ctx.globalAlpha = p.life * 1.6; ctx.fillStyle = '#ffffff'; circle(p.x, p.y, 1.4 + (0.5 - p.life) * 3); }
@@ -4896,7 +5111,7 @@ export function createRenderer(canvas, state) {
   // ---- 떠다니는 것들: 낮엔 꽃가루·민들레 씨앗, 숲에선 나뭇잎 ----
   const motes = [];
   function updateMotes(dt, night, halfW, halfH, world) {
-    const want = Math.round((1 - night) * 22 * (1 - snowK) * (1 - desK) + 70 * snowK + 40 * desK);
+    const want = Math.round((1 - night) * 36 * (1 - snowK) * (1 - desK) + 70 * snowK + 40 * desK);
     while (motes.length < want) {
       motes.push({ x: cam.x + (Math.random() - 0.5) * halfW * 2.2, y: cam.y + (Math.random() - 0.5) * halfH * 2.2, ph: Math.random() * TAU, leaf: false, rot: 0, snow: Math.random() < snowK, sz: 0.8 + Math.random() * 1.4 });
     }
@@ -4928,7 +5143,8 @@ export function createRenderer(canvas, state) {
       }
       if (Math.random() < snowK * 0.02) m.snow = true;
       m.leaf = !!inFeature(world, m.x, m.y, 'forest') || (jK > 0.5 && m.ph < 3.6);
-      m.x += (m.leaf ? 6 : 10) * dt + Math.sin(t * 0.7 + m.ph) * 6 * dt;
+      m.x += (m.leaf ? 6 : 10) * dt + Math.sin(t * 0.7 + m.ph) * 6 * dt + gustAt(m.x, m.y) * (m.leaf ? 35 : 60) * dt; // 돌풍이 지나가면 휙
+      if (m.petal === undefined) m.petal = Math.random() < 0.45 ? ['#ffc2d6', '#fff4f8', '#ffd9a8'][Math.floor(Math.random() * 3)] : null;
       m.y += (m.leaf ? 9 : -2) * dt + Math.cos(t * 0.9 + m.ph) * 5 * dt;
       m.rot += dt * (1 + Math.sin(m.ph));
       if (Math.abs(m.x - cam.x) > halfW * 1.2 || Math.abs(m.y - cam.y) > halfH * 1.2) {
@@ -4940,6 +5156,10 @@ export function createRenderer(canvas, state) {
         ctx.fillStyle = m.ph > 3 ? '#e8b86a' : '#9cc65a';
         ctx.beginPath(); ctx.ellipse(0, 0, 3.2, 1.6, 0, 0, TAU); ctx.fill();
         ctx.restore();
+      } else if (m.petal && jK < 0.5) { // 꽃잎: 빙글빙글 뒤집히며 날아간다
+        ctx.save(); ctx.translate(m.x, m.y); ctx.rotate(m.rot * 1.3); ctx.scale(1, Math.cos(m.rot * 2.2));
+        ctx.fillStyle = m.petal; ctx.beginPath(); ctx.ellipse(0, 0, 2.4, 1.5, 0, 0, TAU); ctx.fill();
+        ctx.restore();
       } else {
         ctx.fillStyle = '#fffbe6'; circle(m.x, m.y, 1.3);
         ctx.strokeStyle = 'rgba(255,255,255,0.7)'; ctx.lineWidth = 0.6;
@@ -4950,7 +5170,7 @@ export function createRenderer(canvas, state) {
   }
 
   // ---- 화면 색감: 해 뜰 때 분홍, 해 질 때 주황 + 가장자리 살짝 어둡게 ----
-  let vignette = null, vigW = 0, vigH = 0;
+  let vignette = null, vigW = 0, vigH = 0, sunGrad = null;
   function drawGrade(dayP, night) {
     const dawn = Math.exp(-(((dayP - 0.27) / 0.045) ** 2));
     const dusk = Math.exp(-(((dayP - 0.73) / 0.045) ** 2));
@@ -4962,6 +5182,19 @@ export function createRenderer(canvas, state) {
     if (dusk > 0.02) { ctx.fillStyle = `rgba(255,200,120,${dusk * 0.06})`; ctx.fillRect(0, 0, W, H); }
     const noon = Math.max(0, 1 - Math.abs(dayP - 0.5) / 0.15) * (1 - night);
     if (noon > 0.02) { ctx.fillStyle = `rgba(255,250,210,${noon * 0.06})`; ctx.fillRect(0, 0, W, H); }
+    // 햇살: 왼쪽 위에서 따스한 빛이 비스듬히 (낮에만, 해 높이에 따라)
+    const dayK = (1 - night) * (0.6 + 0.4 * (1 - Math.abs(sun.x)));
+    if (dayK > 0.05) {
+      if (!sunGrad || vigW !== W || vigH !== H) {
+        sunGrad = ctx.createLinearGradient(0, 0, W * 0.75, H * 0.9);
+        sunGrad.addColorStop(0, 'rgba(255,236,180,0.16)'); sunGrad.addColorStop(0.45, 'rgba(255,236,180,0.03)'); sunGrad.addColorStop(1, 'rgba(120,150,190,0.06)');
+      }
+      ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = Math.min(1, dayK * 2.2);
+      ctx.fillStyle = sunGrad; ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = dayK;
+      ctx.fillStyle = sunGrad; ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = 1;
+    }
     if (!vignette || vigW !== W || vigH !== H) {
       vigW = W; vigH = H;
       vignette = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.45, W / 2, H / 2, Math.hypot(W, H) * 0.6);
