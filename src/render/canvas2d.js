@@ -189,6 +189,59 @@ export function createRenderer(canvas, state) {
   const sampleG = sampleCv.getContext('2d');
   const hexRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
 
+  // ===== 바닥 그림(텍스처): 그림 파일을 지역 바닥에 깔기 =====
+  // 지역마다 그림 한 장을 반복해서 깔고, 지역 경계는 바닥색처럼 부드럽게 섞는다.
+  // size: 그림 한 장이 덮는 월드 크기
+  const GROUND_TEX = { meadow: { src: 'assets/ground/meadow.jpg', size: 420 } };
+  const texImg = {};
+  // 그림 가장자리를 반대편과 섞어 이음새 없이 반복되게 만든다
+  function makeSeamless(im) {
+    const S = im.width, c = document.createElement('canvas'); c.width = S; c.height = S;
+    const g = c.getContext('2d'); g.drawImage(im, 0, 0);
+    const a = g.getImageData(0, 0, S, S).data, out = g.createImageData(S, S), o = out.data;
+    const B = S * 0.22, sm = (v) => { v = Math.min(1, v / B); return v * v * (3 - 2 * v); };
+    for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+      const w = sm(Math.min(x, S - 1 - x)) * sm(Math.min(y, S - 1 - y)); // 가장자리 0 → 안쪽 1
+      const i = (y * S + x) * 4, j = (((y + S / 2) % S) * S + (x + S / 2) % S) * 4;
+      for (let k = 0; k < 3; k++) o[i + k] = a[i + k] * w + a[j + k] * (1 - w);
+      o[i + 3] = 255;
+    }
+    g.putImageData(out, 0, 0);
+    return c;
+  }
+  for (const [id, d] of Object.entries(GROUND_TEX)) {
+    const im = new Image();
+    im.onload = () => { texImg[id] = makeSeamless(im); tiles.clear(); };
+    im.src = d.src;
+  }
+  const maskCv = document.createElement('canvas'); maskCv.width = SN; maskCv.height = SN;
+  const maskG = maskCv.getContext('2d');
+  const texCv = document.createElement('canvas'); texCv.width = TILE; texCv.height = TILE;
+  const texG = texCv.getContext('2d');
+  function paintGroundTex(g, world, x0, y0, bx0, by0) {
+    for (const id in texImg) {
+      const d = GROUND_TEX[id], im = texImg[id];
+      const m = maskG.createImageData(SN, SN);
+      let any = false;
+      for (let j = 0; j < SN; j++) for (let i = 0; i < SN; i++) {
+        if (biomeIdAt(world, x0 - SAMPLE / 2 + SAMPLE * i, y0 - SAMPLE / 2 + SAMPLE * j) !== id) continue;
+        m.data[(j * SN + i) * 4 + 3] = 255; any = true;
+      }
+      if (!any) continue;
+      maskG.putImageData(m, 0, 0);
+      texG.globalCompositeOperation = 'copy';
+      const pat = texG.createPattern(im, 'repeat');
+      const k = d.size / im.width;
+      pat.setTransform(new DOMMatrix([k, 0, 0, k, -bx0, -by0]));
+      texG.fillStyle = pat; texG.fillRect(0, 0, TILE, TILE);
+      texG.globalCompositeOperation = 'destination-in';
+      texG.imageSmoothingEnabled = true;
+      texG.drawImage(maskCv, x0 - SAMPLE - bx0, y0 - SAMPLE - by0, SN * SAMPLE, SN * SAMPLE);
+      texG.globalCompositeOperation = 'source-over';
+      g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(texCv, 0, 0); g.restore();
+    }
+  }
+
   // 꽁꽁 언 연못: 눈 둑 → 얼음 (금, 서리, 빛줄기)
   function paintIcePond(g, p, r) {
     g.fillStyle = 'rgba(150,180,215,0.4)'; g.beginPath(); g.ellipse(p.x, p.y + 3, p.rx + 24, p.ry + 20, 0, 0, TAU); g.fill();
@@ -245,6 +298,7 @@ export function createRenderer(canvas, state) {
     sampleG.putImageData(img, 0, 0);
     g.imageSmoothingEnabled = true;
     g.drawImage(sampleCv, x0 - SAMPLE, y0 - SAMPLE, SN * SAMPLE, SN * SAMPLE);
+    paintGroundTex(g, world, x0, y0, bx0, by0);
 
     // 이웃 조각까지 포함해 흩뿌리기 (조각마다 고정된 난수라 경계가 이어진다)
     const scatter = (salt, fn) => {
