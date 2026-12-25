@@ -48,11 +48,56 @@ export function generateWorld(seed = 7) {
   // 길: 시작 지점 → 마을, 시작 지점 → 큰 연못, 마을 → 작은 연못
   const s = [world.spawn.x, world.spawn.y], v = [village.x, village.y];
   world.paths.push(
-    [s, P(1400, 1050), v],
-    [s, P(1000, 1380), [pond1.x + 200, pond1.y - 60]],
-    [v, P(1900, 1300), [pond2.x, pond2.y - 110]],
+    smoothPath([s, P(1270, 1130), P(1400, 1050), P(1540, 930), v], 5, 14),
+    smoothPath([s, P(1080, 1300), P(1000, 1380), [pond1.x + 200, pond1.y - 60]], 11, 8),
+    smoothPath([v, P(1800, 930), P(1900, 1300), P(1850, 1580), [pond2.x, pond2.y - 110]], 23, 16),
   );
   return world;
+}
+
+// 점 몇 개를 지나는 부드러운 곡선 길 (10칸 간격 점들). wob = 살짝 구불거리는 정도
+export function smoothPath(pts, seed = 0, wob = 0) {
+  const out = [], at = (i) => pts[Math.max(0, Math.min(pts.length - 1, i))];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [a, b, c, d] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
+    const n = Math.max(2, Math.round(dist(b[0], b[1], c[0], c[1]) / 10));
+    for (let k = 0; k < n; k++) {
+      const u = k / n, u2 = u * u, u3 = u2 * u;
+      const f = (j) => 0.5 * (2 * b[j] + (c[j] - a[j]) * u + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * u2 + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * u3);
+      out.push([f(0), f(1)]);
+    }
+  }
+  out.push(pts[pts.length - 1].slice());
+  // 꺾이는 모서리를 둥글게 (양 끝은 제자리)
+  const L = out.length - 1;
+  for (let pass = 0; pass < 3; pass++) {
+    const src = out.map((p) => p.slice());
+    for (let i = 1; i < L; i++) {
+      const m = Math.min(4, i, L - i); let sx = 0, sy = 0;
+      for (let k = -m; k <= m; k++) { sx += src[i + k][0]; sy += src[i + k][1]; }
+      out[i] = [sx / (2 * m + 1), sy / (2 * m + 1)];
+    }
+  }
+  if (!wob) return out;
+  return out.map(([x, y], i) => {
+    const p = out[Math.max(0, i - 1)], q = out[Math.min(L, i + 1)], len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+    const o = Math.sin(i * 0.13 + seed) * wob * Math.min(1, i / 12, (L - i) / 12);
+    return [x - ((q[1] - p[1]) / len) * o, y + ((q[0] - p[0]) / len) * o];
+  });
+}
+
+// 마을 오솔길: 집 문 앞 → 마을 한가운데. 가운데보다 아래쪽 집은 문이 반대쪽이라 집 옆으로 돌아 나온다
+export function villageTrails(world, v) {
+  if (v.trails) return v.trails;
+  const houses = v.houses || world.houses;
+  v.trails = houses.map((h, i) => {
+    const door = [h.x, h.y + h.h / 2 + 2], step = [h.x, door[1] + 20];
+    if (v.small) return smoothPath([door, step, [h.x + (i % 2 ? -14 : 14), door[1] + 48]], i, 0);
+    if (h.y < v.y) return smoothPath([door, step, [(h.x + v.x) / 2 + (i % 2 ? 18 : -18), (step[1] + v.y) / 2], [v.x, v.y]], i, 4);
+    const side = h.x > v.x ? -1 : 1, sx = h.x + side * (h.w / 2 + 30);
+    return smoothPath([door, step, [sx, door[1] - 4], [sx + side * 6, h.y - h.h / 2 - 30], [v.x, v.y]], i, 4);
+  });
+  return v.trails;
 }
 
 // ---------------- 큰 지형 (구역마다) ----------------

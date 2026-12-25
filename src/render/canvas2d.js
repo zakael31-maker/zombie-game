@@ -1,6 +1,6 @@
 // 2D 카툰 렌더러. 게임 상태를 읽어서 그리기만 한다 (게임 규칙은 건드리지 않음).
 // 3D로 바꿀 때는 같은 render(state, dt, input) 모양의 three.js 렌더러로 교체하면 된다.
-import { MAP, CHUNK, chunksInRect, featuresInRect, inFeature, pondAt, coastX } from '../game/world.js';
+import { MAP, CHUNK, chunksInRect, featuresInRect, featuresAt, inFeature, pondAt, coastX, villageTrails } from '../game/world.js';
 import { BIOMES, biomeAt, biomeIdAt } from '../game/biomes.js';
 import { TYPES, maxHpOf } from '../game/creatures.js';
 import { nightAmount, DAY_LENGTH, raceOf, isBat, isWolf, formOf } from '../game/game.js';
@@ -87,7 +87,7 @@ export function createRenderer(canvas, state) {
       for (const m of ch.mushrooms) if (inView(m)) drawMushroom(m);
     }
     drawGrass(chunks, view, z, state.world);
-    for (const ch of chunks) for (const f of ch.flowers) if (inView(f)) drawFlower(f, z);
+    for (const ch of chunks) for (const f of (ch.flowersOk ||= ch.flowers.filter((f) => !nearPath(state.world, f.x, f.y, 27)))) if (inView(f)) drawFlower(f, z);
 
     for (const c of state.creatures) if (c.type === 'meerkat' && c.burrow?.owner === c.id && inView(c.burrow)) drawBurrow(c.burrow);
     drawSnailTrails(state, view);
@@ -95,6 +95,12 @@ export function createRenderer(canvas, state) {
 
     // 물 위 생명체 먼저
     for (const c of state.creatures) if (c.type === 'duck' && inView(c)) { duckWake(c, dt); drawDuck(c); }
+
+    // 나무·집 그림자는 모든 물체보다 먼저 (다른 물체를 덮지 않게)
+    for (const ch of chunks) {
+      for (const tr of ch.trees) if (inView(tr)) castShadow(treeSprite(tr), tr.x, tr.y, tr.size, treeFlip(tr), 0.36);
+      for (const h of ch.houses) castShadow(houseSprite(h), h.x, h.y + h.h / 2, h.s || 1, 1, 0.24);
+    }
 
     // 앞뒤 순서(y)대로 정렬해서 그리기
     const list = [];
@@ -124,8 +130,12 @@ export function createRenderer(canvas, state) {
 
     // --- 밤 ---
     if (night > 0.01) {
-      ctx.fillStyle = `rgba(28, 34, 92, ${night * 0.5})`;
+      // 곱하기 섞기: 회색으로 탁해지지 않고 맑은 남색 밤이 된다
+      const nk = (v) => Math.round(255 - (255 - v) * night);
+      ctx.globalCompositeOperation = 'multiply';
+      ctx.fillStyle = `rgb(${nk(88)},${nk(112)},${nk(186)})`;
       ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'source-over';
       ctx.save();
       ctx.translate(W / 2, H / 2);
       ctx.scale(cam.zoom, cam.zoom);
@@ -138,7 +148,7 @@ export function createRenderer(canvas, state) {
       for (const c of state.creatures) if (c.type === 'starry' && inView(c)) glow(c.x, c.y - 10, 26, `rgba(255,190,120,${0.35 * night + 0.05})`);
       for (const c of state.creatures) if (c.type === 'prickle' && inView(c)) glow(c.x, c.y - 20, 28, `rgba(255,150,190,${0.35 * night + 0.05})`);
       if (z.traits.includes('glow')) glow(z.x, z.y - 22, 46, `rgba(150,255,200,${0.3 * night + 0.08})`);
-      glow(z.x, z.y - 16, 95, `rgba(255,214,150,${0.2 * night})`); // 좀비 주변이 은은하게
+      glow(z.x, z.y - 12, 105, `rgba(255,206,130,${0.26 * night})`); // 좀비 주변이 은은하게
       for (const c of state.creatures) if (c.friend && inView(c)) glow(c.x, c.y - 8, 34, `rgba(255,214,150,${0.09 * night})`);
       updateFireflies(dt, night, halfW, halfH);
       ctx.restore();
@@ -146,10 +156,10 @@ export function createRenderer(canvas, state) {
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawGrade(dayP, night);
-    if (snowK > 0.02) { ctx.fillStyle = `rgba(210,228,255,${snowK * 0.08})`; ctx.fillRect(0, 0, W, H); }
-    if (desK > 0.02) { ctx.fillStyle = `rgba(255,205,140,${desK * 0.07 * (1 - night)})`; ctx.fillRect(0, 0, W, H); }
-    if (jK > 0.02) { ctx.fillStyle = `rgba(30,110,70,${jK * 0.07})`; ctx.fillRect(0, 0, W, H); lightShafts(night); }
-    if (beachK > 0.02) { ctx.fillStyle = `rgba(200,240,255,${beachK * 0.05 * (1 - night)})`; ctx.fillRect(0, 0, W, H); }
+    if (snowK > 0.02) { ctx.fillStyle = `rgba(210,228,255,${snowK * 0.04})`; ctx.fillRect(0, 0, W, H); }
+    if (desK > 0.02) { ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = `rgba(255,232,200,${desK * 0.25 * (1 - night)})`; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; }
+    if (jK > 0.02) { ctx.globalCompositeOperation = 'multiply'; ctx.fillStyle = `rgba(196,236,196,${jK * 0.45})`; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; lightShafts(night); }
+    if (beachK > 0.02) { ctx.fillStyle = `rgba(200,240,255,${beachK * 0.02 * (1 - night)})`; ctx.fillRect(0, 0, W, H); }
     drawJoystick(input);
   }
 
@@ -157,8 +167,9 @@ export function createRenderer(canvas, state) {
   // 400칸 조각 하나씩 그림으로 구워 두고, 화면에 보이는 조각만 붙인다.
   // 조각 경계에서 이음새가 안 보이도록 가장자리를 PAD만큼 겹쳐 그린다.
   const PAD = 3, TILE = CHUNK + PAD * 2;
+  const TS = 2; // 바닥 그림 해상도: 1칸 = 2픽셀 (또렷하게)
   const tiles = new Map(); // 키 → { cv, used }
-  const MAX_TILES = 56;
+  const MAX_TILES = 40;
   const strSeed = (s) => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
 
   function drawTerrain(world, view) {
@@ -216,7 +227,7 @@ export function createRenderer(canvas, state) {
   }
   const maskCv = document.createElement('canvas'); maskCv.width = SN; maskCv.height = SN;
   const maskG = maskCv.getContext('2d');
-  const texCv = document.createElement('canvas'); texCv.width = TILE; texCv.height = TILE;
+  const texCv = document.createElement('canvas'); texCv.width = TILE * TS; texCv.height = TILE * TS;
   const texG = texCv.getContext('2d');
   function paintGroundTex(g, world, x0, y0, bx0, by0) {
     for (const id in texImg) {
@@ -231,12 +242,12 @@ export function createRenderer(canvas, state) {
       maskG.putImageData(m, 0, 0);
       texG.globalCompositeOperation = 'copy';
       const pat = texG.createPattern(im, 'repeat');
-      const k = d.size / im.width;
-      pat.setTransform(new DOMMatrix([k, 0, 0, k, -bx0, -by0]));
-      texG.fillStyle = pat; texG.fillRect(0, 0, TILE, TILE);
+      const k = d.size / im.width * TS;
+      pat.setTransform(new DOMMatrix([k, 0, 0, k, -bx0 * TS, -by0 * TS]));
+      texG.fillStyle = pat; texG.fillRect(0, 0, TILE * TS, TILE * TS);
       texG.globalCompositeOperation = 'destination-in';
       texG.imageSmoothingEnabled = true;
-      texG.drawImage(maskCv, x0 - SAMPLE - bx0, y0 - SAMPLE - by0, SN * SAMPLE, SN * SAMPLE);
+      texG.drawImage(maskCv, (x0 - SAMPLE - bx0) * TS, (y0 - SAMPLE - by0) * TS, SN * SAMPLE * TS, SN * SAMPLE * TS);
       texG.globalCompositeOperation = 'source-over';
       g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(texCv, 0, 0); g.restore();
     }
@@ -281,10 +292,122 @@ export function createRenderer(canvas, state) {
     }
   }
 
+  // 연못 둘레: 동그란 타원이 아니라 살짝 구불구불 (부딪힘 판정은 타원 그대로)
+  function pondPath(g, p, grow = 0, dy = 0) {
+    const amp = Math.min(8, p.rx * 0.05), h = p.x * 0.7 + p.y * 0.3, n = 64;
+    for (let i = 0; i <= n; i++) {
+      const a = (i / n) * TAU, w = (Math.sin(a * 3 + h) * 0.6 + Math.sin(a * 5 + h * 1.7) * 0.4) * amp;
+      const x = p.x + Math.cos(a) * Math.max(1, p.rx + grow + w), y = p.y + dy + Math.sin(a) * Math.max(1, p.ry + grow + w * 0.8);
+      if (i) g.lineTo(x, y); else g.moveTo(x, y);
+    }
+    g.closePath();
+  }
+  function paintPebble(g, x, y, R, tone, cols = ['#b9b3a8', '#cbc4b6', '#a9a69f']) {
+    g.fillStyle = 'rgba(90,80,50,0.28)'; g.beginPath(); g.ellipse(x + 0.6, y + R * 0.4, R * 1.1, R * 0.62, 0, 0, TAU); g.fill();
+    g.fillStyle = cols[Math.floor(tone * cols.length)]; g.beginPath(); g.ellipse(x, y, R, R * 0.68, 0, 0, TAU); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.45)'; g.beginPath(); g.ellipse(x - R * 0.25, y - R * 0.22, R * 0.5, R * 0.24, -0.3, 0, TAU); g.fill();
+  }
+
+  // ---- 길: 가장자리가 삐뚤빼뚤한 띠. 겹치는 길은 층마다 한꺼번에 칠해서 이음새가 없다 ----
+  const ROAD = { // 풀 그늘(또는 눈 둑) · 가장자리 · 바닥 · 가운데 밝은 곳
+    meadow: ['rgba(78,136,62,0.3)', '#cdae74', '#e2c88e', '#edd8a6'],
+    jungle: ['rgba(40,96,48,0.3)', '#b08f5c', '#c4a470', '#d2b684'],
+    snow: ['rgba(255,255,255,0.9)', '#c3d2e4', '#d3dfed', '#dfe8f3'],
+    desert: ['rgba(176,122,66,0.16)', '#dcb878', '#e6c68a', '#eed39c'],
+    beach: ['rgba(176,140,84,0.16)', '#dcc48e', '#e6d09c', '#eedbac'],
+  };
+  function ribbon(g, pts, w, seed) {
+    const n = pts.length, L = [], Rr = [];
+    for (let i = 0; i < n; i++) {
+      const p = pts[Math.max(0, i - 1)], q = pts[Math.min(n - 1, i + 1)], len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+      const nx = -(q[1] - p[1]) / len, ny = (q[0] - p[0]) / len, [x, y] = pts[i];
+      const a = w * (1 + Math.sin(i * 0.9 + seed) * 0.05 + Math.sin(i * 0.37 + seed * 2) * 0.09), b = w * (1 + Math.sin(i * 0.8 + seed * 3) * 0.05 + Math.sin(i * 0.31 + seed) * 0.09);
+      L.push([x + nx * a, y + ny * a]); Rr.push([x - nx * b, y - ny * b]);
+    }
+    g.moveTo(...L[0]); for (const p of L) g.lineTo(...p);
+    for (let i = n - 1; i >= 0; i--) g.lineTo(...Rr[i]);
+    g.closePath();
+    for (const p of [pts[0], pts[n - 1]]) { g.moveTo(p[0] + w, p[1]); g.arc(p[0], p[1], w, 0, TAU, true); }
+  }
+  const boxOf = (pts) => { let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; for (const [x, y] of pts) { a = Math.min(a, x); b = Math.min(b, y); c = Math.max(c, x); d = Math.max(d, y); } return [a, b, c, d]; };
+  const roadBox = new WeakMap();
+  function paintRoads(g, world, feats, bx0, by0, bx1, by1, hits) {
+    const roads = []; // { pts, w, biome, seed }
+    const add = (pts, w, biome, seed) => {
+      let b = roadBox.get(pts); if (!b) roadBox.set(pts, b = boxOf(pts));
+      if (b[2] + 60 > bx0 && b[0] - 60 < bx1 && b[3] + 60 > by0 && b[1] - 60 < by1) roads.push({ pts, w, biome, seed });
+    };
+    world.paths.forEach((p, i) => add(p, 20, 'meadow', i * 7 + 1));
+    const villages = feats.filter((f) => f.kind === 'village');
+    for (const v of villages) villageTrails(world, v).forEach((p, i) => add(p, 10, v.biome || 'meadow', strSeed(v.id) % 97 + i * 5));
+    const plazas = villages.filter((v) => !v.small && hits(v.x, v.y, 80));
+    for (const biome of Object.keys(ROAD)) {
+      const list = roads.filter((r) => r.biome === biome), pz = plazas.filter((v) => (v.biome || 'meadow') === biome);
+      if (!list.length && !pz.length) continue;
+      ROAD[biome].forEach((col, k) => {
+        const grow = [5, 1, -2.5, -7][k];
+        g.fillStyle = col; g.beginPath();
+        for (const r of list) if (r.w + grow > 3) ribbon(g, r.pts, r.w + grow, r.seed);
+        for (const v of pz) {
+          const R = 58 + grow; g.moveTo(v.x + R, v.y);
+          for (let i = 40; i >= 0; i--) { const a = (i / 40) * TAU, q = R + Math.sin(a * 5 + v.x) * 2.5; g.lineTo(v.x + Math.cos(a) * q, v.y + Math.sin(a) * q * 0.8); }
+          g.closePath();
+        }
+        g.fill();
+      });
+      for (const v of pz) paintPlaza(g, v, biome);
+    }
+    // 자갈 · 발자국 얼룩 · 길가 풀 (다른 길이나 광장 위에는 안 난다)
+    const pzNear = villages.filter((v) => !v.small);
+    for (const { pts, w, biome, seed } of roads) {
+      const r = mulberry32(seed * 977 + 31), grassy = biome === 'meadow' || biome === 'jungle';
+      for (let i = 1; i < pts.length; i++) {
+        const [x1, y1] = pts[i - 1], [x, y] = pts[i], len = Math.hypot(x - x1, y - y1) || 1, nx = -(y - y1) / len, ny = (x - x1) / len;
+        const roll = r(), off = (r() * 2 - 1), sz = r(), side = r() < 0.5 ? -1 : 1, tone = r(), tuft = r();
+        if (hits(x, y, 60)) {
+          if (roll < 0.3) { g.fillStyle = biome === 'snow' ? 'rgba(150,175,205,0.3)' : 'rgba(170,130,80,0.2)'; g.beginPath(); g.ellipse(x + nx * off * w * 0.6, y + ny * off * w * 0.6, 3 + sz * 5, 1.6 + sz * 2, 0.2, 0, TAU); g.fill(); }
+          else if (roll < 0.5 && !pzNear.some((v) => Math.hypot(x - v.x, (y - v.y) / 0.8) < 66)) paintPebble(g, x + nx * off * w * 0.85, y + ny * off * w * 0.85, 0.9 + sz * 1.5, tone, biome === 'snow' ? ['#aebccd', '#c3cfdd', '#9fb0c4'] : ['#c9ae7e', '#b99f74', '#d9c69c']);
+          const onRoad = (gx, gy) => pzNear.some((v) => Math.hypot(gx - v.x, (gy - v.y) / 0.8) < 66) ||
+            roads.some((o) => o.pts !== pts && o.pts.some(([ox, oy]) => Math.hypot(gx - ox, gy - oy) < o.w - 1));
+          if (grassy && tuft < (w > 15 ? 0.5 : 0.35) && !onRoad(x + nx * side * (w + 1.5), y + ny * side * (w + 1.5))) { // 가장자리에 풀 포기가 길 쪽으로 드리운다
+            const gx = x + nx * side * (w + 1.5), gy = y + ny * side * (w + 1.5), m = 3 + Math.floor(sz * 3), H = 5 + tone * 5;
+            g.lineCap = 'round';
+            for (let k = 0; k < m; k++) {
+              const u = (k / (m - 1) - 0.5) * 2;
+              g.strokeStyle = k % 2 ? '#86c766' : '#5fa850'; g.lineWidth = 1.3;
+              g.beginPath(); g.moveTo(gx + u * 3, gy); g.quadraticCurveTo(gx + u * 3.4, gy - H * 0.6, gx + u * (4 + H * 0.4), gy - H * (1 - Math.abs(u) * 0.35)); g.stroke();
+            }
+            if (tuft < 0.05) { g.fillStyle = ['#ffffff', '#ffd9e6', '#fff0a0'][Math.floor(tone * 3)]; for (let k = 0; k < 5; k++) { const a = k * 1.257; g.beginPath(); g.arc(gx + Math.cos(a) * 1.5, gy - H + Math.sin(a) * 1.5, 1.2, 0, TAU); g.fill(); } g.fillStyle = '#f2b53c'; g.beginPath(); g.arc(gx, gy - H, 0.9, 0, TAU); g.fill(); }
+          }
+          if (biome === 'snow' && tuft < 0.4 && !onRoad(x + nx * side * (w + 3), y + ny * side * (w + 3))) { const gx = x + nx * side * (w + 3), gy = y + ny * side * (w + 3), R = 4 + sz * 4; g.fillStyle = 'rgba(150,180,215,0.35)'; g.beginPath(); g.ellipse(gx + 0.6, gy + 1.6, R, R * 0.45, 0, 0, TAU); g.fill(); g.fillStyle = '#fff'; g.beginPath(); g.ellipse(gx, gy, R, R * 0.5, 0, 0, TAU); g.fill(); }
+        }
+      }
+    }
+  }
+  // 마을 광장: 둥글게 돌려 깐 돌바닥
+  function paintPlaza(g, v, biome) {
+    const cols = { snow: ['#b7c3d3', '#c6d1de', '#d5deea'], desert: ['#d9a870', '#e3b884', '#cf9c66'], jungle: ['#a9a58a', '#b9b496', '#989a80'], beach: ['#e9d9bd', '#f4e8d2', '#dcc8a6'] }[biome] || ['#cfc3ad', '#dbd0bb', '#c2b59f'];
+    const r = mulberry32(strSeed(v.id + 'plaza'));
+    for (let q = 0; q <= 4; q++) {
+      const R = q * 11.5, n = q ? Math.round((TAU * R) / 13) : 1, a0 = r() * TAU, len = q ? (TAU * R) / n : 13;
+      for (let i = 0; i < n; i++) {
+        const a = a0 + (i / n) * TAU, c = cols[Math.floor(r() * 3)], skip = r() < (q === 4 ? 0.35 : biome === 'snow' ? 0.15 : 0.03), jit = 0.88 + r() * 0.12;
+        if (skip) continue;
+        g.save(); g.translate(v.x + Math.cos(a) * R, v.y + Math.sin(a) * R * 0.8); g.scale(1, 0.8); g.rotate(a);
+        const hw = 4.8 * jit, hh = (len / 2 - 0.8) * jit;
+        g.fillStyle = 'rgba(100,80,50,0.28)'; g.beginPath(); g.roundRect(-hw, -hh + 1, hw * 2, hh * 2, 3.2); g.fill();
+        g.fillStyle = c; g.beginPath(); g.roundRect(-hw, -hh, hw * 2, hh * 2, 3.2); g.fill();
+        g.restore();
+        g.fillStyle = 'rgba(255,255,255,0.28)'; g.beginPath(); g.ellipse(v.x + Math.cos(a) * R - 1, v.y + Math.sin(a) * R * 0.8 - 1.4, 2.6, 1, 0, 0, TAU); g.fill();
+      }
+    }
+  }
+
   function bakeChunk(world, ch) {
     const c = document.createElement('canvas');
-    c.width = TILE; c.height = TILE;
+    c.width = TILE * TS; c.height = TILE * TS;
     const g = c.getContext('2d');
+    g.scale(TS, TS);
     const x0 = ch.x0, y0 = ch.y0, bx0 = x0 - PAD, by0 = y0 - PAD, bx1 = x0 + CHUNK + PAD, by1 = y0 + CHUNK + PAD;
     g.translate(-bx0, -by0);
     const hits = (x, y, R) => x + R > bx0 && x - R < bx1 && y + R > by0 && y - R < by1;
@@ -336,9 +459,9 @@ export function createRenderer(canvas, state) {
         const x = ox + r() * CHUNK, y = oy + r() * CHUNK, rx = 10 + r() * 40, ry = 6 + r() * 22, light = r() < 0.5;
         if (!hits(x, y, rx)) { r(); continue; }
         const bid = biomeIdAt(world, x, y), sn = bid === 'snow', sd = bid === 'desert' || bid === 'beach';
-        blob(r, x, y, rx, ry, bid === 'jungle' ? (light ? 'rgba(220,255,170,0.08)' : 'rgba(25,95,50,0.12)') : sn ? (light ? 'rgba(255,255,255,0.35)' : 'rgba(150,180,215,0.06)')
-          : sd ? (light ? 'rgba(255,248,222,0.07)' : 'rgba(200,140,80,0.05)')
-          : (light ? 'rgba(255,255,220,0.07)' : 'rgba(60,140,60,0.06)'));
+        blob(r, x, y, rx, ry, bid === 'jungle' ? (light ? 'rgba(220,255,170,0.05)' : 'rgba(25,95,50,0.05)') : sn ? (light ? 'rgba(255,255,255,0.25)' : 'rgba(150,180,215,0.04)')
+          : sd ? (light ? 'rgba(255,248,222,0.05)' : 'rgba(200,140,80,0.022)')
+          : (light ? 'rgba(255,255,220,0.045)' : 'rgba(60,140,60,0.03)'));
       }
     });
 
@@ -380,22 +503,18 @@ export function createRenderer(canvas, state) {
           g.fillStyle = col; g.globalAlpha = 0.55;
           g.beginPath(); g.ellipse(x, y, 3, 1.6, rot, 0, TAU); g.fill();
           g.globalAlpha = 1;
-        } else blob(r, x, y, 8 + r() * 14, 5 + r() * 8, 'rgba(70,140,70,0.22)');
+        } else blob(r, x, y, 8 + r() * 14, 5 + r() * 8, 'rgba(70,140,70,0.11)');
       }
     }
-    // 4) 마을 바닥: 흙 + 돌바닥 무늬
+    // 4) 마을 바닥: 은은하게 밟힌 흙 (오솔길과 광장은 6번에서)
     for (const v of feats) {
       if (v.kind !== 'village') continue;
-      const vc = { snow: '215,228,240', desert: '230,190,130', jungle: '200,170,110', beach: '245,225,180' }[v.biome] || '240,220,170';
-      const vg = g.createRadialGradient(v.x, v.y, v.r * 0.3, v.x, v.y, v.r * 0.95);
-      vg.addColorStop(0, `rgba(${vc},0.6)`); vg.addColorStop(1, `rgba(${vc},0)`);
-      g.fillStyle = vg;
-      g.beginPath(); g.ellipse(v.x, v.y, v.r * 0.95, v.r * 0.8, 0, 0, TAU); g.fill();
-      const r = mulberry32(strSeed(v.id + 'floor'));
-      for (let i = 0; i < 260; i++) {
-        const a = r() * TAU, d = Math.sqrt(r()) * v.r * 0.55;
-        blob(r, v.x + Math.cos(a) * d, v.y + Math.sin(a) * d * 0.85, 5 + r() * 4, 3.5 + r() * 2, 'rgba(200,180,140,0.35)');
-      }
+      const vc = { snow: '205,220,238', desert: '232,188,126', jungle: '190,176,104', beach: '240,214,160' }[v.biome] || '214,214,130';
+      g.save(); g.translate(v.x, v.y); g.scale(1, 0.84);
+      const vg = g.createRadialGradient(0, 0, 0, 0, 0, v.r * 0.95);
+      vg.addColorStop(0, `rgba(${vc},0.55)`); vg.addColorStop(0.5, `rgba(${vc},0.3)`); vg.addColorStop(1, `rgba(${vc},0)`);
+      g.fillStyle = vg; g.beginPath(); g.arc(0, 0, v.r * 0.95, 0, TAU); g.fill();
+      g.restore();
     }
     // 5) 클로버 · 풀 포기 · 조약돌
     scatter(12, (r, ox, oy) => {
@@ -557,56 +676,31 @@ export function createRenderer(canvas, state) {
       for (let i = 0; i < 14; i++) { const x = ox + r() * CHUNK, y = oy + r() * CHUNK; blob(r, x, y, 1.5 + r() * 2, 1 + r() * 1.5, snowAt(x, y) ? 'rgba(130,150,175,0.35)' : sandAt(x, y) || beachAt(x, y) ? 'rgba(180,130,85,0.3)' : 'rgba(150,150,140,0.35)'); }
     });
 
-    // 6) 길: 부드러운 가장자리 + 자갈 + 삐져나온 풀
-    g.lineCap = 'round'; g.lineJoin = 'round';
-    world.paths.forEach((p, pi) => {
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-      for (const [x, y] of p) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
-      if (maxX + 40 < bx0 || minX - 40 > bx1 || maxY + 40 < by0 || minY - 40 > by1) return;
-      const pathLine = () => { g.beginPath(); g.moveTo(...p[0]); for (let i = 1; i < p.length; i++) g.lineTo(...p[i]); g.stroke(); };
-      for (const [w, col] of [[52, 'rgba(150,170,90,0.35)'], [44, '#d8bf88'], [36, '#ead6a4'], [26, '#f0dfb2']]) { g.strokeStyle = col; g.lineWidth = w; pathLine(); }
-      const r = mulberry32(world.seed * 31 + pi * 977);
-      for (let k = 1; k < p.length; k++) {
-        const [x1, y1] = p[k - 1], [x2, y2] = p[k];
-        const len = Math.hypot(x2 - x1, y2 - y1);
-        for (let d = 0; d < len; d += 9) {
-          const u = d / len, ox = (r() - 0.5) * 34, oy = (r() - 0.5) * 34;
-          if (r() < 0.5) blob(r, x1 + (x2 - x1) * u + ox, y1 + (y2 - y1) * u + oy, 1.6 + r() * 1.6, 1.2 + r(), 'rgba(170,140,100,0.45)');
-        }
-        g.strokeStyle = 'rgba(90,160,80,0.55)'; g.lineWidth = 1.4;
-        for (let d = 0; d < len; d += 6) {
-          const u = d / len, nx = -(y2 - y1) / len, ny = (x2 - x1) / len, side = r() < 0.5 ? -1 : 1;
-          const off = 17 + r() * 4, x = x1 + (x2 - x1) * u + nx * side * off, y = y1 + (y2 - y1) * u + ny * side * off;
-          const jx = (r() - 0.5) * 3, jy = 4 + r() * 3;
-          if (!hits(x, y, 8)) continue;
-          g.beginPath(); g.moveTo(x, y); g.lineTo(x + jx, y - jy); g.stroke();
-        }
-      }
-    });
+    // 6) 길 · 마을 오솔길 · 광장
+    paintRoads(g, world, feats, bx0, by0, bx1, by1, hits);
 
     // 7) 연못: 젖은 모래 → 얕은 물 → 깊은 물 + 연잎 + 갈대
     for (const p of feats) {
       if (p.kind !== 'pond') continue;
       const r = mulberry32(strSeed(p.id + 'pond'));
       if (p.ice) { paintIcePond(g, p, r); continue; }
-      if (p.oasis) { // 오아시스 샘: 초록 풀 둑 → 젖은 모래 → 청록 물
-        g.fillStyle = 'rgba(120,190,90,0.9)'; g.beginPath(); g.ellipse(p.x, p.y, p.rx + 34, p.ry + 28, 0, 0, TAU); g.fill();
-        g.fillStyle = '#93d07a'; g.beginPath(); g.ellipse(p.x, p.y, p.rx + 24, p.ry + 20, 0, 0, TAU); g.fill();
+      const ring = (grow, col, dy = 0) => { g.fillStyle = col; g.beginPath(); pondPath(g, p, grow, dy); g.fill(); };
+      if (p.oasis) { ring(36, 'rgba(120,190,90,0.55)'); ring(26, '#93d07a'); ring(14, '#f0d9a2'); }
+      else { ring(27, 'rgba(70,130,60,0.22)', 2); ring(20, '#ecd8a4'); ring(13, '#f3e3b8'); }
+      ring(7, p.oasis ? '#d9b97c' : '#d6bd86');            // 젖은 모래
+      ring(2.5, p.oasis ? '#b9a878' : '#b5ab80');          // 물가 그늘
+      const deep = p.oasis ? ['#c4f2ea', '#8fe0da', '#5fcdd2', '#3fb8c6', '#2ba6bb'] : ['#cdf0f7', '#a5e0f2', '#83d0ec', '#68bfe3', '#55b0da'];
+      const mr = Math.min(p.rx, p.ry);
+      deep.forEach((col, i) => ring(-[0, 5, mr * 0.16, mr * 0.36, mr * 0.6][i], col)); // 얕은 물 → 깊은 물
+      g.strokeStyle = 'rgba(255,255,255,0.75)'; g.lineWidth = 1.6; g.beginPath(); pondPath(g, p, -2.5); g.stroke();
+      // 물가 조약돌: 군데군데 모여 있다
+      for (let i = 0; i < Math.round(4 + p.rx / 28); i++) {
+        const a0 = r() * TAU;
+        for (let k = 0, m = 2 + Math.floor(r() * 3); k < m; k++) {
+          const a = a0 + k * (9 / p.rx), R = 2.4 + r() * 3.4, u = 9 + r() * 6;
+          paintPebble(g, p.x + Math.cos(a) * (p.rx + u), p.y + Math.sin(a) * (p.ry + u), R, r());
+        }
       }
-      g.fillStyle = p.oasis ? '#f0d9a2' : '#efdcaa';
-      g.beginPath(); g.ellipse(p.x, p.y, p.rx + 14, p.ry + 12, 0, 0, TAU); g.fill();
-      if (!p.oasis) { g.beginPath(); g.ellipse(p.x, p.y, p.rx + 20, p.ry + 18, 0, 0, TAU); g.fill(); }
-      g.fillStyle = p.oasis ? '#d9b97c' : '#d9c08a';
-      g.beginPath(); g.ellipse(p.x, p.y, p.rx + 8, p.ry + 7, 0, 0, TAU); g.fill();
-      const wg = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, Math.max(p.rx, p.ry));
-      if (p.oasis) { wg.addColorStop(0, '#29a9bd'); wg.addColorStop(0.65, '#4fc6cf'); wg.addColorStop(1, '#93e2da'); }
-      else { wg.addColorStop(0, '#5fb3dd'); wg.addColorStop(0.7, '#7cc9ea'); wg.addColorStop(1, '#a6e0f2'); }
-      g.fillStyle = wg;
-      g.save(); g.translate(p.x, p.y); g.scale(1, p.ry / p.rx); g.translate(-p.x, -p.y);
-      g.beginPath(); g.arc(p.x, p.y, p.rx, 0, TAU); g.fill();
-      g.restore();
-      g.strokeStyle = 'rgba(255,255,255,0.55)'; g.lineWidth = 3;
-      g.beginPath(); g.ellipse(p.x, p.y, p.rx - 4, p.ry - 4, 0, Math.PI * 1.1, Math.PI * 1.6); g.stroke();
       const lilies = Math.round(4 + p.rx / 30);
       for (let i = 0; i < lilies; i++) {
         const a = r() * TAU, d = 0.3 + r() * 0.55;
@@ -644,17 +738,22 @@ export function createRenderer(canvas, state) {
         const wob = (k) => (y) => Math.sin(y * 0.02 + k) * 4;
         band((y) => 46 + wob(1)(y), 'rgba(230,205,150,0.5)');
         band((y) => 26 + wob(2)(y), '#ead39e');
-        band(() => 0, '#a5e2e6');
-        band((y) => -14 + wob(3)(y), '#7fd2e0');
-        band((y) => -60 + wob(4)(y) * 3, '#5cbfdc');
-        band((y) => -150 + wob(5)(y) * 5, '#46a9d4');
-        band((y) => -320 + wob(6)(y) * 6, '#3994c8');
+        // 얕은 옥빛 → 깊은 파랑: 얇은 띠를 여러 겹 겹쳐 부드럽게
+        const sea = [[0, 176, 232, 230], [14, 137, 216, 226], [70, 98, 196, 222], [170, 74, 173, 214], [340, 58, 148, 200]];
+        const N = 22;
+        for (let i = 0; i <= N; i++) {
+          const d = 340 * (i / N) ** 1.6; let k = 0; while (k < sea.length - 2 && d > sea[k + 1][0]) k++;
+          const A = sea[k], B = sea[k + 1], u = Math.min(1, (d - A[0]) / (B[0] - A[0])), mix = (j) => Math.round(A[j] + (B[j] - A[j]) * u);
+          band((y) => -d + (i ? Math.sin(y * 0.012 + i * 0.25) * Math.min(16, d * 0.12) : 0), `rgb(${mix(1)},${mix(2)},${mix(3)})`);
+        }
         // 물속 모래톱 얼룩
-        const r = mulberry32(hash2(world.seed, ch.cx, ch.cy, 21));
-        for (let i = 0; i < 6; i++) {
-          const y = by0 + r() * (by1 - by0), x = coastX(world, y) - 30 - r() * 120, R = 14 + r() * 26;
-          if (!hits(x, y, R)) continue;
-          g.fillStyle = 'rgba(255,255,255,0.08)'; g.beginPath(); g.ellipse(x, y, R, R * 0.4, 0, 0, TAU); g.fill();
+        for (let j = -1; j <= 1; j++) for (let q = -1; q <= 1; q++) {
+          const r = mulberry32(hash2(world.seed, ch.cx + q, ch.cy + j, 21));
+          for (let i = 0; i < 4; i++) {
+            const x = (ch.cx + q + r()) * CHUNK, y = (ch.cy + j + r()) * CHUNK, R = 14 + r() * 26;
+            if (!hits(x, y, R) || x > coastX(world, y) - R - 24) continue;
+            g.fillStyle = 'rgba(255,255,255,0.07)'; g.beginPath(); g.ellipse(x, y, R, R * 0.4, 0, 0, TAU); g.ellipse(x + R * 0.7, y + 5, R * 0.6, R * 0.22, 0, 0, TAU); g.fill();
+          }
         }
       }
     }
@@ -900,7 +999,7 @@ export function createRenderer(canvas, state) {
     const s = tr.size;
     const sway = Math.sin(t * 0.9 + tr.phase) * 1.5 + Math.sin(t * 2.3 + tr.phase * 2) * 0.4 + gustAt(tr.x, tr.y) * 2.5 + (tr.shake ? Math.sin(t * 38) * tr.shake * 5 : 0);
     const sw = tr.kind === 'saguaro' ? 12 : tr.kind === 'prickly' ? 15 : tr.kind === 'palm' ? 17 : tr.kind === 'jtree' ? 30 : tr.kind === 'banana' ? 18 : 22;
-    shadow(tr.x, tr.y, sw * s, (sw / 2.75) * s, 1.6);
+    contact(tr.x, tr.y, sw * 0.62 * s, sw * 0.2 * s);
     // 좀비가 나무 뒤에 있으면 반투명하게
     const behind = z.y < tr.y && z.y > tr.y - 70 * s && Math.abs(z.x - tr.x) < 30 * s;
     const spr = treeSprite(tr);
@@ -909,21 +1008,41 @@ export function createRenderer(canvas, state) {
     ctx.translate(tr.x, tr.y);
     ctx.transform(1, 0, -sway / 55, 1, 0, 0);
     if (behind) ctx.globalAlpha = 0.45;
+    if (treeFlip(tr) < 0) ctx.scale(-1, 1);
     stamp(spr, 0, 0, s);
     ctx.restore();
   }
+  const treeFlip = (tr) => (Math.floor(tr.phase * 31) % 2 ? -1 : 1); // 절반은 좌우를 뒤집어 같은 나무가 덜 반복돼 보이게
   function treeSprite(tr) {
+    if (tr.spr) return tr.spr;
     const v = Math.floor(tr.phase * 7) % 3, fruit = tr.kind !== 'pine' && tr.phase > 4.5;
-    return tr.kind === 'pine' ? sprite('pine' + v, 70, 90, 35, 84, () => paintPine(v))
-      : tr.kind === 'snowpine' ? sprite('snowpine' + v, 70, 92, 35, 86, () => paintPine(v, true))
-      : tr.kind === 'bare' ? sprite('bare' + v, 76, 80, 38, 74, () => paintBareTree(v))
-      : tr.kind === 'saguaro' ? sprite('sag' + v + fruit, 64, 100, 32, 94, () => paintSaguaro(v, fruit))
-      : tr.kind === 'prickly' ? sprite('prick' + v + fruit, 52, 50, 26, 46, () => paintPrickly(v, fruit))
-      : tr.kind === 'palm' ? sprite('palm' + v, 110, 100, 55, 94, () => paintPalm(v))
-      : tr.kind === 'jtree' ? sprite('jtree' + v + fruit, 104, 104, 52, 98, () => paintJungleTree(v, fruit))
-      : tr.kind === 'banana' ? sprite('banana' + v, 80, 70, 40, 64, () => paintBanana(v))
-      : sprite('tree' + v + fruit, 76, 78, 38, 72, () => paintRoundTree(v, fruit));
+    const tone = tr.kind === 'pine' || tr.kind === 'round' || tr.kind === 'jtree' ? Math.floor(tr.phase * 17) % 3 : 0, T = tone || '';
+    const S = (key, w, h, ax, ay, paint) => sprite(key + T, w, h, ax, ay, () => { paint(); leafTone(tone, w, h, ax, ay); volume(w, h, ax, ay); });
+    return tr.spr = tr.kind === 'pine' ? S('pine' + v, 70, 90, 35, 84, () => paintPine(v))
+      : tr.kind === 'snowpine' ? S('snowpine' + v, 70, 92, 35, 86, () => paintPine(v, true))
+      : tr.kind === 'bare' ? S('bare' + v, 76, 80, 38, 74, () => paintBareTree(v))
+      : tr.kind === 'saguaro' ? S('sag' + v + fruit, 64, 100, 32, 94, () => paintSaguaro(v, fruit))
+      : tr.kind === 'prickly' ? S('prick' + v + fruit, 52, 50, 26, 46, () => paintPrickly(v, fruit))
+      : tr.kind === 'palm' ? S('palm' + v, 110, 100, 55, 94, () => paintPalm(v))
+      : tr.kind === 'jtree' ? S('jtree' + v + fruit, 104, 104, 52, 98, () => paintJungleTree(v, fruit))
+      : tr.kind === 'banana' ? S('banana' + v, 80, 70, 40, 64, () => paintBanana(v))
+      : S('tree' + v + fruit, 76, 78, 38, 72, () => paintRoundTree(v, fruit));
   }
+  // 이미 그린 그림 위에만 색을 얹는다 (바깥은 그대로 투명)
+  function atop(fill, w, h, ax, ay) {
+    ctx.save(); ctx.globalCompositeOperation = 'source-atop'; ctx.fillStyle = fill; ctx.fillRect(-ax, -ay, w, h); ctx.restore();
+  }
+  function leafTone(tone, w, h, ax, ay) { // 나무마다 조금 다른 초록: 햇볕 받은 연두 / 깊은 청록
+    if (tone) atop(tone === 1 ? 'rgba(206,204,40,0.13)' : 'rgba(20,86,104,0.17)', w, h, ax, ay);
+  }
+  // 입체감: 왼쪽 위는 따뜻한 햇빛, 오른쪽 아래는 푸른 그늘
+  function volume(w, h, ax, ay, k = 1) {
+    const g = ctx.createLinearGradient(-ax + w * 0.15, -ay + h * 0.05, -ax + w * 0.85, -ay + h * 0.95);
+    g.addColorStop(0, `rgba(255,246,170,${0.2 * k})`); g.addColorStop(0.42, 'rgba(255,246,190,0)');
+    g.addColorStop(0.55, 'rgba(50,50,120,0)'); g.addColorStop(1, `rgba(50,50,120,${0.24 * k})`);
+    atop(g, w, h, ax, ay);
+  }
+
   // ---- 사막 나무들 ----
   // 기둥 선인장: 굵은 몸통 + 위로 꺾인 팔, 세로 골과 작은 가시
   function paintSaguaro(v, flower) {
@@ -1248,12 +1367,16 @@ export function createRenderer(canvas, state) {
     if (v === 1) { ctx.fillStyle = '#a0724a'; ctx.beginPath(); ctx.ellipse(9, -18, 1.6, 2.4, 0.3, 0, TAU); ctx.fill(); }
   }
 
+  function houseSprite(h) {
+    if (h.spr) return h.spr;
+    const style = h.style || 'cottage', pw = h.pw || h.w, v = h.v || 0, paint = HOUSE_PAINT[style] || HOUSE_PAINT.cottage;
+    return h.spr = sprite('house' + style + v + h.roof + pw, pw + 90, 220, pw / 2 + 45, 205, () => { paint(pw, h.roof, v); volume(pw + 30, 120, pw / 2 + 15, 112, 0.7); });
+  }
   function drawHouse(h) {
     const base = h.y + h.h / 2, sc = h.s || 1, style = h.style || 'cottage', pw = h.pw || h.w, v = h.v || 0;
-    const round = style === 'igloo' || (style === 'tent' && v < 2);
-    shadow(h.x, base, h.w * (round ? 0.58 : 0.62), 13 * sc, 1.4);
-    const paint = HOUSE_PAINT[style] || HOUSE_PAINT.cottage;
-    const spr = sprite('house' + style + v + h.roof + pw, pw + 90, 220, pw / 2 + 45, 205, () => paint(pw, h.roof, v));
+    // 발치 그늘: 벽이 땅에 닿은 자리만 가늘게
+    contact(h.x, base - 1, h.w * 0.54, 4.5 * sc);
+    const spr = houseSprite(h);
     ctx.save(); ctx.translate(h.x, base); ctx.scale(sc, sc); stamp(spr, 0, 0); ctx.restore();
     // 굴뚝 연기 (굴뚝 있는 집만)
     const ch = chimneyOf(style, v, pw);
@@ -1460,7 +1583,11 @@ export function createRenderer(canvas, state) {
   function paintAdobeDome(w, accent) {
     const x0 = -w / 2, wallH = 46, R = w * 0.36;
     // 돔
-    ctx.fillStyle = '#f2cfa2'; ctx.beginPath(); ctx.ellipse(0, -wallH + 2, R, R * 0.92, 0, Math.PI, TAU); ctx.fill();
+    // 하얀 회벽 돔 + 세로 색 줄 (모래색 바닥에 묻히지 않게)
+    ctx.fillStyle = '#fff4e0'; ctx.beginPath(); ctx.ellipse(0, -wallH + 2, R, R * 0.92, 0, Math.PI, TAU); ctx.fill();
+    ctx.strokeStyle = accent; ctx.lineWidth = 2.2;
+    for (const q of [0.38, 0.74]) { ctx.beginPath(); ctx.ellipse(0, -wallH + 2, R * q, R * 0.92, 0, Math.PI, TAU); ctx.stroke(); }
+    ctx.strokeStyle = 'rgba(150,90,50,0.25)'; ctx.lineWidth = 1; ctx.beginPath(); ctx.ellipse(0, -wallH + 2, R - 0.5, R * 0.92 - 0.5, 0, Math.PI, TAU); ctx.stroke();
     ctx.fillStyle = 'rgba(150,80,40,0.14)'; ctx.beginPath(); ctx.ellipse(R * 0.3, -wallH + 2, R * 0.7, R * 0.92, 0, Math.PI, TAU); ctx.fill();
     ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.beginPath(); ctx.ellipse(-R * 0.4, -wallH - R * 0.55, R * 0.18, R * 0.1, -0.5, 0, TAU); ctx.fill();
     ctx.fillStyle = accent; rr(-R - 2, -wallH - 3, 2 * R + 4, 5, 2);
@@ -1965,7 +2092,8 @@ export function createRenderer(canvas, state) {
   }
   function houseLights(h, night) {
     const base = h.y + h.h / 2, sc = h.s || 1, pw = h.pw || h.w;
-    for (const [lx, ly] of (HOUSE_LIGHTS[h.style] || HOUSE_LIGHTS.cottage)(pw, h.v || 0)) glow(h.x + lx * sc, base + ly * sc, 30 * sc, `rgba(255,200,110,${0.5 * night})`);
+    for (const [lx, ly] of (HOUSE_LIGHTS[h.style] || HOUSE_LIGHTS.cottage)(pw, h.v || 0)) glow(h.x + lx * sc, base + ly * sc, 30 * sc, `rgba(255,190,96,${0.62 * night})`);
+    glow(h.x, base + 10 * sc, pw * 0.55 * sc, `rgba(255,170,80,${0.2 * night})`); // 집 앞마당에 번지는 불빛
   }
 
   // ================= 좀비 =================
@@ -4889,6 +5017,11 @@ export function createRenderer(canvas, state) {
       const u = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
       if (Math.hypot(x - ax - u * dx, y - ay - u * dy) < R) return true;
     }
+    for (const v of featuresAt(world, x, y)) {
+      if (v.kind !== 'village' || Math.hypot(x - v.x, y - v.y) > v.r * 1.3) continue;
+      if (!v.small && Math.hypot(x - v.x, (y - v.y) / 0.8) < 64) return true;
+      for (const tr of villageTrails(world, v)) for (const [ax, ay] of tr) if (Math.hypot(x - ax, y - ay) < R - 10) return true;
+    }
     return false;
   };
   function grassOf(world, ch) {
@@ -4902,7 +5035,7 @@ export function createRenderer(canvas, state) {
       if (b === 'desert' && inFeature(world, x, y, 'forest')) b = 'meadow'; // 오아시스 풀밭
       else if (b === 'desert' && r() < 0.6) continue;
       if (pondAt(world, x, y, 24) || x < coastX(world, y) + 60 || nearPath(world, x, y, 26)) continue;
-      if (inFeature(world, x, y, 'village', 0.8)) continue;
+      if (r() < 0.5 && inFeature(world, x, y, 'village', 0.7)) continue;
       if (ch.houses.some((h) => Math.abs(x - h.x) < h.w / 2 + 12 && Math.abs(y - h.y) < h.h / 2 + 14)) continue;
       out.push({ x, y, v, s, k: b === 'jungle' ? 'j' : b === 'beach' ? 'b' : b === 'desert' ? 'd' : 'm' });
     }
@@ -4969,7 +5102,7 @@ export function createRenderer(canvas, state) {
     for (const p of ponds) {
       if (p.ice || p.x + p.rx < view.x0 || p.x - p.rx > view.x1 || p.y + p.ry < view.y0 || p.y - p.ry - 60 > view.y1) continue;
       ctx.save();
-      ctx.beginPath(); ctx.ellipse(p.x, p.y, p.rx - 3, p.ry - 3, 0, 0, TAU); ctx.clip();
+      ctx.beginPath(); pondPath(ctx, p, -3); ctx.clip();
       const near = (x, y, up) => y < p.y + p.ry && y > p.y - p.ry - up && Math.abs(x - p.x) < p.rx + 50;
       ctx.globalAlpha = 0.3;
       for (const ch of chunks) for (const tr of ch.trees) {
@@ -5235,7 +5368,7 @@ export function createRenderer(canvas, state) {
     ctx.globalCompositeOperation = 'source-over';
     if (dusk > 0.02) { ctx.fillStyle = `rgba(255,200,120,${dusk * 0.06})`; ctx.fillRect(0, 0, W, H); }
     const noon = Math.max(0, 1 - Math.abs(dayP - 0.5) / 0.15) * (1 - night);
-    if (noon > 0.02) { ctx.fillStyle = `rgba(255,250,210,${noon * 0.06})`; ctx.fillRect(0, 0, W, H); }
+    if (noon > 0.02) { ctx.globalCompositeOperation = 'soft-light'; ctx.fillStyle = `rgba(255,244,190,${noon * 0.22})`; ctx.fillRect(0, 0, W, H); ctx.globalCompositeOperation = 'source-over'; }
     // 햇살: 왼쪽 위에서 따스한 빛이 비스듬히 (낮에만, 해 높이에 따라)
     const dayK = (1 - night) * (0.6 + 0.4 * (1 - Math.abs(sun.x)));
     if (dayK > 0.05) {
@@ -5245,7 +5378,7 @@ export function createRenderer(canvas, state) {
       }
       ctx.globalCompositeOperation = 'soft-light'; ctx.globalAlpha = Math.min(1, dayK * 2.2);
       ctx.fillStyle = sunGrad; ctx.fillRect(0, 0, W, H);
-      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = dayK;
+      ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = dayK * 0.4;
       ctx.fillStyle = sunGrad; ctx.fillRect(0, 0, W, H);
       ctx.globalAlpha = 1;
     }
@@ -5324,10 +5457,35 @@ export function createRenderer(canvas, state) {
   // ================= 도형 도우미 =================
   function rr(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill(); }
   function circle(x, y, r) { ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); }
+  // 땅에 드리운 그림자: 물체 모양 그대로 바닥에 눕힌다. 해가 움직이면 방향도 바뀐다
+  const shadeRgb = () => (snowK > 0.5 ? '64,92,150' : desK > 0.5 ? '132,78,40' : beachK > 0.5 ? '112,84,58' : '26,62,48');
+  function castShadow(s, x, y, k, flip, squash) {
+    const rgb = shadeRgb();
+    if (s.silRgb !== rgb) { // 작게 줄여 그려서 가장자리가 저절로 부드럽다
+      const q = 0.4, cv = document.createElement('canvas'); cv.width = Math.ceil(s.w * q); cv.height = Math.ceil(s.h * q);
+      const g = cv.getContext('2d'); g.imageSmoothingQuality = 'high';
+      const mid = document.createElement('canvas'); mid.width = Math.ceil(s.w * 1.5); mid.height = Math.ceil(s.h * 1.5); // 두 번에 나눠 줄여야 매끈하다
+      const mg = mid.getContext('2d'); mg.imageSmoothingQuality = 'high'; mg.drawImage(halfOf(s), 0, 0, mid.width, mid.height);
+      g.drawImage(mid, 0, 0, cv.width, cv.height);
+      g.globalCompositeOperation = 'source-in'; g.fillStyle = `rgb(${rgb})`; g.fillRect(0, 0, cv.width, cv.height);
+      s.sil = cv; s.silRgb = rgb;
+    }
+    ctx.save();
+    ctx.globalAlpha = 0.24 * sun.k;
+    ctx.translate(x, y - 1.5);
+    ctx.transform(1, 0, -(0.16 + sun.x * 0.6), -squash * (1 + Math.abs(sun.x) * 0.25), 0, 0);
+    if (flip < 0) ctx.scale(-1, 1);
+    ctx.drawImage(s.sil, -s.ax * k, -s.ay * k, s.w * k, s.h * k);
+    ctx.restore();
+  }
+  function contact(x, y, rx, ry) {
+    ctx.fillStyle = `rgba(${shadeRgb()},${0.26 * sun.k})`;
+    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, TAU); ctx.fill();
+  }
   // 그림자: 해의 위치에 따라 아침엔 서쪽, 저녁엔 동쪽으로 길어진다 (tall = 키 큰 물체일수록 많이)
   function shadow(x, y, rx, ry, tall = 1) {
     const off = sun.x * rx * 0.35 * tall, stretch = 1 + Math.abs(sun.x) * 0.35 * tall;
-    ctx.fillStyle = snowK > 0.5 ? `rgba(70,100,150,${0.16 * sun.k})` : desK > 0.5 ? `rgba(140,85,40,${0.2 * sun.k})` : `rgba(40,70,40,${0.18 * sun.k})`;
+    ctx.fillStyle = snowK > 0.5 ? `rgba(70,100,150,${0.16 * sun.k})` : desK > 0.5 ? `rgba(140,85,40,${0.2 * sun.k})` : beachK > 0.5 ? `rgba(120,88,50,${0.2 * sun.k})` : `rgba(40,70,40,${0.18 * sun.k})`;
     ctx.beginPath(); ctx.ellipse(x + off, y, rx * stretch, ry, 0, 0, TAU); ctx.fill();
   }
   function glow(x, y, r, color) {
